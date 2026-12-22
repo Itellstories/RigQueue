@@ -18,6 +18,7 @@ public sealed class QueueEngine : IDisposable
     readonly DeckState _state;
     readonly Dictionary<Guid, JobRun> _runs = [];
     readonly Dictionary<string, DateTime> _lastStart = [];
+    readonly Dictionary<Guid, string> _stoppedBy = [];
     readonly string _file, _logs, _scripts;
     readonly Tools _tools;
     readonly Func<Device, DeviceStatus> _status;
@@ -110,7 +111,12 @@ public sealed class QueueEngine : IDisposable
             if (index < 0) problem = "This job is no longer in the queue.";
             else if (_state.Jobs[index].State != JobState.Queued) problem = "This job has already started, so it can't be edited.";
             else if (DependsOn(edited.AfterJobId, edited.Id)) problem = "These jobs would wait for each other forever. Pick a different job to run after.";
-            else _state.Jobs[index] = edited.Clone();
+            else
+            {
+                var job = edited.Clone();
+                (job.AddedBy, job.NeedsApproval) = (_state.Jobs[index].AddedBy, _state.Jobs[index].NeedsApproval);
+                _state.Jobs[index] = job;
+            }
         });
         return problem;
     }
@@ -146,16 +152,21 @@ public sealed class QueueEngine : IDisposable
         }
     });
 
-    public void Cancel(Guid id)
+    /// <param name="by">The program that asked for it; null when it was done in the window.</param>
+    public void Cancel(Guid id, string? by = null)
     {
         Change(() =>
         {
-            if (_runs.TryGetValue(id, out var run)) run.Cancel();
+            if (_runs.TryGetValue(id, out var run))
+            {
+                if (by is not null) _stoppedBy.TryAdd(id, by);
+                run.Cancel();
+            }
             else if (Find(id) is { State: JobState.Queued } job)
             {
                 job.State = JobState.Cancelled;
                 job.Finished = DateTime.Now;
-                job.Message = "You cancelled it before it started.";
+                job.Message = $"{by ?? "You"} cancelled it before it started.";
             }
         });
     }
@@ -171,13 +182,13 @@ public sealed class QueueEngine : IDisposable
     }
 
     /// <summary>Puts a finished job back at the end of the queue with a clean slate.</summary>
-    public void RunAgain(Guid id) => Change(() =>
+    public void RunAgain(Guid id, bool needsApproval = false) => Change(() =>
     {
         if (Find(id) is not { IsFinished: true } job) return;
         _state.Jobs.Remove(job);
         _state.Jobs.Add(job);
         (job.State, job.Attempt, job.Started, job.Finished, job.RetryAt, job.ExitCode, job.Message) = (JobState.Queued, 0, null, null, null, null, "");
-        (job.CpuSeconds, job.PeakMemory, job.NotBefore, job.OnHold) = (0, 0, null, false);
+        (job.CpuSeconds, job.PeakMemory, job.NotBefore, job.OnHold, job.NeedsApproval) = (0, 0, null, false, needsApproval);
         TryDelete(LogPath(id));
     });
 
@@ -189,7 +200,8 @@ public sealed class QueueEngine : IDisposable
         {
             if (Find(id) is not { State: JobState.Queued } job) return;
             var device = FindDevice(job.DeviceId);
-            if (device is null) problem = "Its device was removed.";
+            if (job.NeedsApproval) problem = $"Approve “{job.Name}” before starting it.";
+            else if (device is null) problem = "Its device was removed.";
             else if (_status(device) is { Online: false } s) problem = $"{device.Name}: {s.Message}";
             else Start(job, device);
         });
@@ -225,6 +237,42 @@ public sealed class QueueEngine : IDisposable
     {
         try { File.Delete(path); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    // ---- programs outside the window ----
+
+    public void Approve(IEnumerable<Guid> ids) => Change(() => { foreach (var id in ids) if (Find(id) is { State: JobState.Queued } job) job.NeedsApproval = false; });
+
+    public void Decline(IEnumerable<Guid> ids) => Change(() =>
+    {
+        foreach (var id in ids)
+            if (Find(id) is { State: JobState.Queued, NeedsApproval: true } job)
+                (job.State, job.Finished, job.Message) = (JobState.Cancelled, DateTime.Now, "You declined it.");
+    });
+
+    public bool OutsideAccess
+    {
+        get { lock (_lock) return _state.OutsideAccess; }
+        set => Change(() => _state.OutsideAccess = value);
+    }
+
+    public List<OutsideApp> OutsideApps() { lock (_lock) return _state.OutsideApps.Select(a => a.Clone()).ToList(); }
+    OutsideApp? FindApp(string name) => _state.OutsideApps.Find(a => a.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+    public bool RunsWithoutAsking(string app) { lock (_lock) return FindApp(app)?.RunsWithoutAsking == true; }
+    public void SetRunsWithoutAsking(string app, bool on) => Change(() => { if (FindApp(app) is { } a) a.RunsWithoutAsking = on; });
+    public void ForgetApp(string app) => Change(() => _state.OutsideApps.RemoveAll(a => a.Name.Equals(app, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>Remembers a program so it shows up in the list of apps.</summary>
+    public void SawApp(string name)
+    {
+        lock (_lock) if (FindApp(name) is { } known && DateTime.Now - known.LastSeen < TimeSpan.FromMinutes(1)) return;
+        Change(() =>
+        {
+            if (FindApp(name) is { } known) { known.LastSeen = DateTime.Now; return; }
+            _state.OutsideApps.Add(new OutsideApp { Name = name, LastSeen = DateTime.Now });
+            // Programs pick their own names, so don't let one fill the list.
+            if (_state.OutsideApps.Count > 30 && _state.OutsideApps.Where(a => !a.RunsWithoutAsking).MinBy(a => a.LastSeen) is { } oldest) _state.OutsideApps.Remove(oldest);
+        });
     }
 
     // ---- devices ----
@@ -307,6 +355,7 @@ public sealed class QueueEngine : IDisposable
             }
             return first.State == JobState.Interrupted ? $"Waiting for “{first.Name}”, which was interrupted" : $"After “{first.Name}”";
         }
+        if (job.NeedsApproval) return "Waiting for your approval";
         if (job.OnHold) return "On hold";
         if (_state.QueuePaused) return "Queue is paused";
         if (device.Paused) return $"{device.Name} is paused";
@@ -376,9 +425,11 @@ public sealed class QueueEngine : IDisposable
         lock (_lock)
         {
             _runs.Remove(id);
+            _stoppedBy.Remove(id, out var stopper);
             if (_closing || Find(id) is not { } job) return;
             (job.State, job.Finished, job.ExitCode, job.Message) = (result.State, DateTime.Now, result.ExitCode, result.Message);
             (job.CpuSeconds, job.PeakMemory) = (result.CpuSeconds, result.PeakMemory);
+            if (stopper is not null && result.State == JobState.Cancelled) job.Message = result.Message.Replace("You stopped it.", $"{stopper} stopped it.");
             if (result.State == JobState.Succeeded) _state.Durations[DurationKey(job)] = (job.Finished!.Value - job.Started!.Value).TotalSeconds;
             if (result.State is JobState.Failed or JobState.TimedOut && job.Attempt <= job.Retries)
             {

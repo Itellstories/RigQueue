@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -15,10 +14,11 @@ public sealed class JobRow(Guid id) : Vm
     public Guid Id { get; } = id;
     public Job Job { get; private set; } = new();
 
-    string _name = "", _device = "", _status = "", _detail = "", _time = "", _glyph = "";
+    string _name = "", _device = "", _status = "", _detail = "", _time = "", _glyph = "", _addedBy = "";
     Brush? _brush;
     public string Name { get => _name; private set => Set(ref _name, value); }
     public string Device { get => _device; private set => Set(ref _device, value); }
+    public string AddedBy { get => _addedBy; private set => Set(ref _addedBy, value); }
     public string Status { get => _status; private set => Set(ref _status, value); }
     public string Detail { get => _detail; private set => Set(ref _detail, value); }
     public string Time { get => _time; private set => Set(ref _time, value); }
@@ -28,8 +28,8 @@ public sealed class JobRow(Guid id) : Vm
     public void Update(Job job, string device)
     {
         Job = job;
-        (Name, Device) = (job.Name, device);
-        var (status, glyph, brush) = Describe(job.State);
+        (Name, Device, AddedBy) = (job.Name, device, job.AddedBy.Length > 0 ? job.AddedBy : "You");
+        var (status, glyph, brush) = job is { State: JobState.Queued, NeedsApproval: true } ? ("Needs approval", "\uE7BA", "Warn") : Describe(job.State);
         (Status, Glyph, GlyphBrush) = (status, glyph, Theme.Brush(brush));
         var usual = App.Queue.Estimate(job);
         Detail = job.State switch
@@ -79,7 +79,7 @@ public partial class QueuePage : UserControl, IPage
 {
     readonly ObservableCollection<JobRow> _rows = [];
     readonly ObservableCollection<LaneVm> _lanes = [];
-    readonly LogTail _log = new();
+    LogTail _log = new();
     string _actionKey = "";
 
     public QueuePage()
@@ -115,6 +115,11 @@ public partial class QueuePage : UserControl, IPage
         }).ToList();
         _rows.Sync(wanted);
         if (Table.SelectedItem is null && _rows.Count > 0) Table.SelectedIndex = 0;
+
+        var pending = jobs.Where(j => j is { State: JobState.Queued, NeedsApproval: true }).ToList();
+        Approval.Visibility = pending.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var from = pending.Select(j => j.AddedBy).Distinct().ToList();
+        ApprovalText.Text = pending.Count == 0 ? "" : $"{(pending.Count == 1 ? "1 job" : $"{pending.Count} jobs")} from {(from.Count == 1 ? from[0] : $"{from.Count} apps")} won't run until you approve {(pending.Count == 1 ? "it" : "them")}.";
 
         RefreshLanes(devices, jobs);
         PauseButton.Content = App.Queue.QueuePaused ? "Resume queue" : "Pause queue";
@@ -174,6 +179,18 @@ public partial class QueuePage : UserControl, IPage
         OutputNote.Text = selected.Count > 1 ? "" : row.Job.Command.ReplaceLineEndings("  ");
         OutputNote.ToolTip = row.Job.Command;
 
+        var asking = selected.All(r => r.Job is { State: JobState.Queued, NeedsApproval: true });
+        LogBox.TextWrapping = asking ? TextWrapping.Wrap : TextWrapping.NoWrap; // so that nothing hides past the right edge
+        if (asking)
+        {
+            // Show everything that would run, exactly as it would run.
+            var request = string.Join("\n\n\n", selected.Select(Request));
+            if (LogBox.Text != request) { LogBox.Text = request; LogBox.ScrollToHome(); }
+            _log = new LogTail(); // the output starts from scratch once it's approved
+            LogHint.Text = "";
+            return;
+        }
+
         var atEnd = LogBox.VerticalOffset + LogBox.ViewportHeight >= LogBox.ExtentHeight - 4;
         var (reset, text) = _log.Read(App.Queue.LogPath(row.Id));
         if (reset) LogBox.Clear();
@@ -186,10 +203,36 @@ public partial class QueuePage : UserControl, IPage
         LogHint.Text = LogBox.Text.Length > 0 ? "" : row.Job.State == JobState.Queued ? "Output appears here once the job starts." : row.Job.IsActive ? "No output yet." : "This job printed nothing.";
     }
 
+    static string Request(JobRow row)
+    {
+        var j = row.Job;
+        var where = j.Shell switch { ShellKind.Cmd => "in Command Prompt", ShellKind.PowerShell => "in PowerShell", _ => "in the device's own shell" };
+        var text = new StringBuilder($"{j.AddedBy} wants to run this on {row.Device}, {where}:\n\n{j.Command}\n\nFolder: {(j.WorkingDir.Length > 0 ? j.WorkingDir : "not set")}");
+        var lines = j.Command.Count(c => c == '\n') + 1;
+        if (lines > 1) text.Insert(0, $"This command has {lines} lines. Scroll down to see all of it.\n\n");
+        var when = new List<string>();
+        if (j.AfterJobId is { } after) when.Add($"after “{App.Queue.Jobs().Find(x => x.Id == after)?.Name ?? "a removed job"}” succeeds");
+        if (j.NotBefore is { } at) when.Add($"from {at:g}");
+        if (j.MaxCpu is { } cpu) when.Add($"when CPU use is below {cpu:0.#}%");
+        if (j.MaxGpu is { } gpu) when.Add($"when GPU use is below {gpu:0.#}%");
+        if (j.MinFreeMemoryGb is { } memory) when.Add($"when {memory:0.#} GB memory is free");
+        text.Append($"\nStarts: {(when.Count > 0 ? string.Join(", ", when) : "as soon as it's approved and it's next in line")}");
+        if (j.TimeoutMinutes is { } limit) text.Append($"\nTime limit: {limit:0.##} minutes");
+        if (j.Retries > 0) text.Append($"\nIf it fails: tries again up to {j.Retries} times");
+        return text.ToString();
+    }
+
+    void Review(object sender, RoutedEventArgs e)
+    {
+        if (_rows.FirstOrDefault(r => r.Job is { State: JobState.Queued, NeedsApproval: true }) is not { } row) return;
+        Table.SelectedItem = row;
+        Table.ScrollIntoView(row);
+    }
+
     void ShowActions(List<JobRow> rows)
     {
         // Rebuilding buttons under the pointer would swallow clicks, so only do it when the set changes.
-        var key = string.Join(',', rows.Select(r => $"{r.Id}{r.Job.State}{r.Job.OnHold}"));
+        var key = string.Join(',', rows.Select(r => $"{r.Id}{r.Job.State}{r.Job.OnHold}{r.Job.NeedsApproval}"));
         if (key == _actionKey) return;
         _actionKey = key;
         Actions.Children.Clear();
@@ -197,6 +240,7 @@ public partial class QueuePage : UserControl, IPage
         {
             var b = new Button { Content = label, Margin = new Thickness(6, 0, 0, 0), Padding = new Thickness(10, 5, 10, 5), FontSize = 12 };
             b.Click += (_, _) => action();
+            if (label.StartsWith("Approve")) b.SetResourceReference(StyleProperty, "AccentButtonStyle");
             Actions.Children.Add(b);
         }
     }
@@ -219,7 +263,13 @@ public partial class QueuePage : UserControl, IPage
                     if (!await Task.Run(() => App.Queue.SetJobPaused(ids[0], pause))) App.Tell($"{rows[0].Device} can't pause this job.");
                 }));
             }
-            list.Add(("Stop", () => Each(App.Queue.Cancel)));
+            list.Add(("Stop", () => Each(id => App.Queue.Cancel(id))));
+        }
+        else if (jobs.All(j => j is { State: JobState.Queued, NeedsApproval: true }))
+        {
+            list.Add((jobs.Count == 1 ? "Decline" : "Decline all", () => App.Queue.Decline(ids)));
+            if (jobs.Count == 1) list.Add(("Edit", () => Edit(jobs[0])));
+            list.Add((jobs.Count == 1 ? "Approve" : "Approve all", () => App.Queue.Approve(ids)));
         }
         else if (jobs.All(j => j.State == JobState.Queued))
         {
@@ -231,7 +281,7 @@ public partial class QueuePage : UserControl, IPage
             }
             var hold = !jobs.All(j => j.OnHold);
             list.Add((hold ? "Hold" : "Release", () => Each(id => App.Queue.SetHold(id, hold))));
-            list.Add(("Start now", () => Each(id => { if (App.Queue.StartNow(id) is { } problem) App.Tell(problem); })));
+            if (!jobs.Any(j => j.NeedsApproval)) list.Add(("Start now", () => Each(id => { if (App.Queue.StartNow(id) is { } problem) App.Tell(problem); })));
             if (jobs.Count == 1)
             {
                 list.Add(("Move to the front", () => App.Queue.Move(ids[0], -1, true)));
@@ -242,7 +292,7 @@ public partial class QueuePage : UserControl, IPage
         }
         else if (jobs.All(j => j.IsFinished))
         {
-            list.Add(("Run again", () => Each(App.Queue.RunAgain)));
+            list.Add(("Run again", () => Each(id => App.Queue.RunAgain(id))));
             if (jobs.Count == 1) list.Add(("Duplicate and edit", () => Duplicate(jobs[0])));
             list.Add(("Remove", () => App.Queue.Remove(ids)));
             if (jobs.Count == 1) list.Add(("Show log file", () => ShowLogFile(ids[0])));
@@ -280,7 +330,7 @@ public partial class QueuePage : UserControl, IPage
 }
 
 /// <summary>Follows a log file as it grows.</summary>
-public sealed partial class LogTail
+public sealed class LogTail
 {
     const int Window = 256 * 1024;
     string _path = "";
@@ -315,13 +365,8 @@ public sealed partial class LogTail
             var chars = new char[got + 4];
             var text = new string(chars, 0, _decoder.GetChars(bytes, 0, got, chars, 0));
             if (skipped) text = "[Earlier output is in the log file.]\n" + text[(text.IndexOf('\n') + 1)..];
-            return (reset, Clean(text));
+            return (reset, LogText.Clean(text));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return (false, ""); } // try again next time
     }
-
-    /// <summary>Drops colour codes and turns progress-bar rewrites into separate lines.</summary>
-    static string Clean(string text) => LoneReturn().Replace(Ansi().Replace(text, ""), "\n");
-    [GeneratedRegex(@"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])")] private static partial Regex Ansi();
-    [GeneratedRegex(@"\r+(?!\n)")] private static partial Regex LoneReturn();
 }

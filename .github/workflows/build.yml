@@ -23,16 +23,24 @@ jobs:
       - name: Test
         run: dotnet run --project Tests/TaskDeck.Tests.csproj -c Release
 
-      # One file that runs without installing .NET
-      - name: Publish
+      # The app, and deck.exe for the command line and AI apps. Both run without installing .NET
+      - name: Publish the app
         run: >
           dotnet publish App/TaskDeck.csproj -c Release -r win-x64 --self-contained -o out
           -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none
+      - name: Publish the command line
+        run: >
+          dotnet publish Cli/Deck.csproj -c Release -r win-x64 --self-contained -o out
+          -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=none
+      - name: Check that the command line starts
+        run: out/deck.exe help
 
       - uses: actions/upload-artifact@v4
         with:
           name: TaskDeck
-          path: out/TaskDeck.exe
+          path: |
+            out/TaskDeck.exe
+            out/deck.exe
           if-no-files-found: error
 
   # Pushing a tag such as v1.0.0 also puts the app on the Releases page.
@@ -50,4 +58,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" TaskDeck.exe --repo "$GITHUB_REPOSITORY" --title "Task Deck $TAG" --generate-notes
+        run: gh release create "$TAG" TaskDeck.exe deck.exe --repo "$GITHUB_REPOSITORY" --title "Task Deck $TAG" --generate-notes

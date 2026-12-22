@@ -1,0 +1,154 @@
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace TaskDeck.Core.Remote;
+
+/// <summary>What deck.exe does.</summary>
+public static class CommandLine
+{
+    const string Help = """
+        Adds jobs to the Task Deck queue and checks on them. Task Deck has to be open.
+
+        deck add "<command>" [options]   Add a job and print its id
+            --name <text>                What to call it
+            --device <name>              Where to run it (default: This PC)
+            --shell cmd|powershell|sh    What the command is written for
+            --folder <path>              Where to run it (default on this PC: the current folder)
+            --at <time>                  Earliest start: 22:30, +90m, +2h or 2026-01-31T22:30
+            --after <id>                 Start only once this job has succeeded
+            --cpu-below <percent>        Start only when the CPU is less busy than this
+            --gpu-below <percent>        Start only when the GPU is less busy than this
+            --free-memory <GB>           Start only with this much memory free
+            --time-limit <minutes>       Stop it after this long
+            --retries <number>           Try again this often if it fails
+            --wait                       Wait for it to end and show its output
+
+        deck list [--all]                Unfinished jobs, or all of them
+        deck show <id>                   One job, with the end of its output
+        deck wait <id>                   Wait for a job to end; exits with its exit code
+        deck cancel|pause|resume <id>    Stop, freeze or continue a job
+        deck hold|release <id>           Keep a waiting job from starting, or let it
+        deck again <id>                  Run a finished job again
+        deck devices                     The devices that can run jobs
+        deck mcp                         MCP server for AI apps, over standard input and output
+
+        For every command: --json prints JSON, --from <name> says who is asking, --data <folder> picks another queue.
+        """;
+
+    static readonly Dictionary<string, string> AddOptions = new()
+    {
+        ["--name"] = "name", ["--device"] = "device", ["--shell"] = "shell", ["--folder"] = "folder", ["--at"] = "start_at", ["--after"] = "after_job",
+        ["--cpu-below"] = "max_cpu_percent", ["--gpu-below"] = "max_gpu_percent", ["--free-memory"] = "min_free_memory_gb", ["--time-limit"] = "time_limit_minutes", ["--retries"] = "retries"
+    };
+
+    public static async Task<int> Run(string[] arguments, TextReader input, TextWriter output, TextWriter errors)
+    {
+        try
+        {
+            var args = arguments.ToList();
+            var from = TakeOption(args, "--from");
+            var data = TakeOption(args, "--data") ?? DeckLink.DefaultDataDir;
+            if (args.Count == 0 || args[0] is "help" or "--help" or "-h" or "/?") { await output.WriteLineAsync(Help); return 0; }
+            var verb = args[0].ToLowerInvariant();
+            args.RemoveAt(0);
+            if (verb == "mcp") { Finish(args, 0); await new McpServer(data, from, input, output).Run(); return 0; }
+
+            var json = args.Remove("--json");
+            Task<JsonObject> Ask(string op, JsonObject values, TimeSpan wait = default) => Waiting.Ask(data, from ?? "Command line", op, values, wait);
+            async Task Show(JsonObject result, string text) => await output.WriteLineAsync(json ? DeckLink.Text(result, true) : text);
+
+            switch (verb)
+            {
+                case "add":
+                {
+                    var wait = args.Remove("--wait");
+                    var values = new JsonObject { ["caller_folder"] = Environment.CurrentDirectory };
+                    foreach (var (option, setting) in AddOptions) if (TakeOption(args, option) is { } value) values[setting] = value;
+                    if (values["folder"] is { } folder && (values["device"]?.ToString() ?? "This PC").Equals("This PC", StringComparison.OrdinalIgnoreCase)) values["folder"] = Path.GetFullPath(folder.ToString());
+                    values["command"] = Finish(args, 1, "Put the whole command in quotes, like: deck add \"npm test\"")[0];
+                    var job = await Ask("add_job", values);
+                    if (wait) { await errors.WriteLineAsync(Summary(job)); return await WaitFor(job["id"]!.ToString()); }
+                    await Show(job, Summary(job));
+                    return 0;
+                }
+                case "list":
+                {
+                    var all = args.Remove("--all");
+                    Finish(args, 0);
+                    var result = await Ask("list_jobs", new JsonObject { ["show"] = all ? "all" : "unfinished", ["limit"] = 500 });
+                    var jobs = result["jobs"]!.AsArray();
+                    await Show(result, jobs.Count == 0 ? "No jobs." : Table(["ID", "STATUS", "DEVICE", "JOB", "DETAILS"], jobs.Select(j => Row(j!, "id", "status", "device", "name", j!["waiting_for"] is null ? "message" : "waiting_for"))));
+                    return 0;
+                }
+                case "show":
+                {
+                    var job = await Ask("get_job", new JsonObject { ["job"] = Finish(args, 1, "Give the job's id.")[0] });
+                    await Show(job, Details(job));
+                    return 0;
+                }
+                case "wait": return await WaitFor(Finish(args, 1, "Give the job's id.")[0]);
+                case "cancel" or "pause" or "resume" or "hold" or "release" or "again":
+                {
+                    var job = await Ask("control_job", new JsonObject { ["job"] = Finish(args, 1, "Give the job's id.")[0], ["action"] = verb == "again" ? "run_again" : verb });
+                    await Show(job, verb == "cancel" && !Waiting.Ended(job) ? $"{job["id"]}  stopping: {job["name"]}" : Summary(job));
+                    return 0;
+                }
+                case "devices":
+                {
+                    Finish(args, 0);
+                    var result = await Ask("list_devices", []);
+                    await Show(result, Table(["DEVICE", "ONLINE", "RUNNING", "WAITING", "SHELLS"], result["devices"]!.AsArray().Select(d =>
+                        (string[])[d!["name"]!.ToString(), d["online"]!.GetValue<bool>() ? "yes" : "no", d["running"]!.ToString(), d["waiting"]!.ToString(), string.Join(", ", d["shells"]!.AsArray())])));
+                    return 0;
+                }
+                default: throw new DeckException($"There is no command “{verb}”. Run deck help to see them.");
+            }
+
+            async Task<int> WaitFor(string id)
+            {
+                var job = await Ask("get_job", new JsonObject { ["job"] = id, ["output_lines"] = 0 });
+                if (job["status"]!.ToString() == "needs approval") await errors.WriteLineAsync("Approve it in the Task Deck window to let it run.");
+                job = await Ask("get_job", new JsonObject { ["job"] = id, ["output_lines"] = 2000 }, TimeSpan.FromDays(365));
+                await Show(job, Details(job));
+                return job["status"]!.ToString() == "succeeded" ? 0 : job["exit_code"]?.GetValue<int>() is { } code and not 0 ? code : 1;
+            }
+        }
+        catch (DeckException e) { await errors.WriteLineAsync(e.Message); return 1; }
+    }
+
+    static string? TakeOption(List<string> args, string name)
+    {
+        var i = args.IndexOf(name);
+        if (i < 0) return null;
+        if (i + 1 >= args.Count) throw new DeckException($"{name} needs a value.");
+        var value = args[i + 1];
+        args.RemoveRange(i, 2);
+        return value;
+    }
+
+    /// <summary>Checks that exactly the expected number of arguments is left.</summary>
+    static List<string> Finish(List<string> args, int count, string problem = "")
+    {
+        if (args.FirstOrDefault(a => a.StartsWith("--")) is { } unknown) throw new DeckException($"There is no option {unknown} here. Run deck help to see them.");
+        return args.Count == count ? args : throw new DeckException(problem.Length > 0 ? problem : $"“{args[0]}” doesn't belong here. Run deck help to see what does.");
+    }
+
+    static string Summary(JsonNode job) => $"{job["id"]}  {job["status"]}: {job["name"]}" + (job["waiting_for"]?.ToString() is { Length: > 0 } why ? $" ({why})" : "");
+
+    static string Details(JsonNode job)
+    {
+        var text = new StringBuilder(Summary(job));
+        if (job["message"]?.ToString() is { } message) text.Append('\n').Append(message);
+        if (job["output"]?.ToString() is { Length: > 0 } output) text.Append("\n\n").Append(output);
+        return text.ToString();
+    }
+
+    static string[] Row(JsonNode node, params string[] names) => names.Select(n => node[n]?.ToString() ?? "").ToArray();
+
+    static string Table(string[] head, IEnumerable<string[]> rows)
+    {
+        var all = rows.Prepend(head).ToList();
+        var widths = head.Select((_, i) => Math.Min(40, all.Max(r => r[i].Length))).ToArray();
+        return string.Join('\n', all.Select(r => string.Join("  ", r.Select((c, i) => i == r.Length - 1 ? c : (c.Length > 40 ? c[..39] + "…" : c).PadRight(widths[i]))).TrimEnd()));
+    }
+}

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <RootNamespace>TaskDeck.Cli</RootNamespace>
+    <AssemblyName>deck</AssemblyName>
+    <AssemblyTitle>Task Deck command line and MCP server</AssemblyTitle>
+    <Product>Task Deck</Product>
+    <Version>1.1.0</Version>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <ApplicationIcon>..\App\TaskDeck.ico</ApplicationIcon>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PublishTrimmed>true</PublishTrimmed>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Core\TaskDeck.Core.csproj" />
+  </ItemGroup>
+</Project>

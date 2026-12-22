@@ -20,6 +20,11 @@ A Windows desktop app that shows what Task Manager shows, and runs a queue of co
 | Linux, Mac or Windows computer | SSH with a key. *Set up sign-in* helps with that | On that computer |
 | Anything plugged in (board, camera, drive) | *Add to queue* on the Devices page | On this PC, one job at a time, with `TASKDECK_DEVICE_ID` and `TASKDECK_PORT` set |
 
+**AI apps, scripts and terminals**
+- Claude, Codex and other AI apps that support MCP can add jobs, check on them and read their output.
+- `deck.exe` does the same from a terminal or a script.
+- Everything added this way waits until you approve it. See [Let AI apps use the queue](#let-ai-apps-use-the-queue).
+
 **Monitoring**
 - CPU (each thread too), memory, disks, network and GPU, with up to 15 minutes of history. The graphs mark when each job ran.
 - Processes, startup apps, users and services, with the usual actions. Each process shows which job started it.
@@ -28,7 +33,7 @@ Not included: Task Manager's App history page, and network use per process, whic
 
 ## Get it
 
-GitHub builds the app on every push. Open the latest run under **Actions** and download **TaskDeck**. To publish a version on the Releases page, push a tag:
+GitHub builds the app on every push. Open the latest run under **Actions** and download **TaskDeck**. Unzip it and keep `TaskDeck.exe` and `deck.exe` in the same folder. To publish a version on the Releases page, push a tag:
 
 ```
 git tag v1.0.0
@@ -36,6 +41,33 @@ git push origin v1.0.0
 ```
 
 The app isn't code-signed, so Windows SmartScreen or your antivirus may check it the first time.
+
+## Let AI apps use the queue
+
+Open the **AI apps** page in Task Deck. It has the text to copy for Claude Code, the Claude desktop app and Codex, with the right path filled in. For any other app that supports MCP over standard input and output, the command is `deck.exe mcp`.
+
+Then ask in your own words, such as "queue the test suite for 22:30" or "run this on my phone once the build has succeeded".
+
+From a terminal or a script:
+
+```
+deck add "npm test" --name "Unit tests" --at 22:30
+deck add "npm run e2e" --after 1a2b3c4d --cpu-below 50
+deck list
+deck wait 1a2b3c4d
+```
+
+`deck help` lists everything. `deck wait` ends with the job's own exit code.
+
+What keeps this in check:
+- A job doesn't run until you approve it on the Queue page, where you see the exact command. You can let an app run without asking on the AI apps page.
+- Until then an app can only change jobs that it added. It can see all jobs and their output.
+- Only programs running under your Windows account on this PC can connect. Nothing listens on the network, so the web and phone versions of ChatGPT and Claude can't reach it.
+- One switch on the AI apps page turns all of it off.
+
+Approval protects you from an AI's mistakes, not from harmful software. Apps tell Task Deck their own names, and a program running under your account can already run commands without Task Deck.
+
+Task Deck has to be open for any of this to work.
 
 ## Build it yourself
 
@@ -54,5 +86,7 @@ The queue and job output are kept in `%LOCALAPPDATA%\TaskDeck`. Commands are sav
 
 - `Core/Monitoring` reads the system
 - `Core/Queue` schedules and runs jobs, and talks to devices
+- `Core/Remote` is the connection for other programs: the pipe, the MCP server and the command line
 - `App` is the interface (WPF)
+- `Cli` is `deck.exe`
 - `Tests` is a plain console program

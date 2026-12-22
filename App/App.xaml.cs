@@ -1,12 +1,11 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Security.Principal;
-using System.Text;
 using System.Windows;
 using TaskDeck.Core.Monitoring;
 using TaskDeck.Core.Queue;
+using TaskDeck.Core.Remote;
 
 namespace TaskDeck;
 
@@ -21,15 +20,16 @@ public partial class App : Application
 
     Mutex? _single;
     EventWaitHandle? _show;
+    DeckServer? _server;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         string? Option(string name) => Array.IndexOf(e.Args, name) is >= 0 and var i && i + 1 < e.Args.Length ? e.Args[i + 1] : null;
-        DataDir = Path.GetFullPath(Option("--data") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TaskDeck"));
+        DataDir = Path.GetFullPath(Option("--data") ?? DeckLink.DefaultDataDir);
 
         // Two copies sharing one queue would run every job twice.
-        var key = "TaskDeck-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(DataDir.ToUpperInvariant())))[..16];
+        var key = DeckLink.Key(DataDir);
         _single = new Mutex(false, key);
         _show = new EventWaitHandle(false, EventResetMode.AutoReset, key + "-show");
         bool first;
@@ -53,6 +53,7 @@ public partial class App : Application
         MainWindow = window;
         window.Show();
         ThreadPool.RegisterWaitForSingleObject(_show, (_, _) => Dispatcher.BeginInvoke(window.BringForward), null, -1, false);
+        _server = new DeckServer(DataDir, Queue, Watcher.Status, LoadOf);
         if (Queue.StartupWarning is { } warning) Tell(warning);
     }
 
@@ -72,6 +73,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _server?.Dispose();
         Queue?.Dispose();
         Watcher?.Dispose();
         Monitor?.Dispose();

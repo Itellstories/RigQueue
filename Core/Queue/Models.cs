@@ -20,6 +20,11 @@ public sealed class Job
     public string WorkingDir { get; set; } = "";
     public string DeviceId { get; set; } = Device.ThisPcId;
 
+    /// <summary>The AI app or program that added it; empty when it was added in the window.</summary>
+    public string AddedBy { get; set; } = "";
+    /// <summary>Never starts until someone approves it in the window.</summary>
+    public bool NeedsApproval { get; set; }
+
     // when it may start
     public bool OnHold { get; set; }
     public Guid? AfterJobId { get; set; }
@@ -90,8 +95,20 @@ public sealed record DeviceStatus(bool Online, string Message)
 /// <summary>What the scheduler compares start conditions with. Null means "not measured on that device".</summary>
 public sealed record Load(double? Cpu, double? Gpu, double? FreeMemoryGb);
 
+/// <summary>A program that has used the queue from outside the window. It names itself, so this is a convenience and not a lock.</summary>
+public sealed class OutsideApp
+{
+    public string Name { get; set; } = "";
+    public bool RunsWithoutAsking { get; set; }
+    public DateTime LastSeen { get; set; }
+
+    public OutsideApp Clone() => (OutsideApp)MemberwiseClone();
+}
+
 public sealed class DeckState
 {
+    public bool OutsideAccess { get; set; } = true;
+    public List<OutsideApp> OutsideApps { get; set; } = [];
     public bool QueuePaused { get; set; }
     public List<Job> Jobs { get; set; } = [];
     public List<Device> Devices { get; set; } = [];

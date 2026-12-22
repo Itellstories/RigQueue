@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     readonly List<StripItem> _strip = [];
     readonly DispatcherTimer _timer;
     bool _closeNow, _failed;
+    int _toApprove;
 
     public MainWindow(string? page)
     {
@@ -30,7 +31,7 @@ public partial class MainWindow : Window
         var gap = new Thickness(0, 1, 0, 1);
         NavItem[] items =
         [
-            new("Queue", "\uE8FD", () => new QueuePage(), gap), new("Devices", "\uE772", () => new DevicesPage(), gap),
+            new("Queue", "\uE8FD", () => new QueuePage(), gap), new("Devices", "\uE772", () => new DevicesPage(), gap), new("AI apps", "\uE99A", () => new AppsPage(), gap),
             new("Performance", "\uE9D9", () => new PerformancePage(), new Thickness(0, 17, 0, 1)), new("Processes", "\uE71D", () => new ProcessesPage(), gap),
             new("Startup apps", "\uE7E8", () => new StartupPage(), gap), new("Users", "\uE77B", () => new UsersPage(), gap), new("Services", "\uE912", () => new ServicesPage(), gap)
         ];
@@ -100,9 +101,12 @@ public partial class MainWindow : Window
     void RefreshAll()
     {
         var jobs = App.Queue.Jobs();
-        int running = jobs.Count(j => j.IsActive), waiting = jobs.Count(j => j.State == JobState.Queued);
+        int running = jobs.Count(j => j.IsActive), waiting = jobs.Count(j => j.State == JobState.Queued), toApprove = jobs.Count(j => j.State == JobState.Queued && j.NeedsApproval);
         QueueText.Text = App.Queue.SaveError is { } error ? "The queue can't be saved: " + error
-            : (App.Queue.QueuePaused ? "Queue paused, " : "") + (running + waiting == 0 ? "no jobs waiting" : $"{running} running, {waiting} waiting");
+            : (App.Queue.QueuePaused ? "Queue paused, " : "") + (running + waiting == 0 ? "no jobs waiting" : $"{running} running, {waiting} waiting") + (toApprove == 0 ? "" : toApprove == 1 ? ", 1 needs approval" : $", {toApprove} need approval");
+        Title = toApprove == 0 ? "Task Deck" : $"Task Deck ({toApprove} to approve)";
+        if (toApprove > _toApprove && !IsActive) FlashWindow(new WindowInteropHelper(this).Handle, true);
+        _toApprove = toApprove;
         Taskbar.ProgressState = _failed ? TaskbarItemProgressState.Error : running > 0 ? TaskbarItemProgressState.Indeterminate : TaskbarItemProgressState.None;
         Taskbar.ProgressValue = _failed ? 1 : 0;
         App.KeepAwake(running > 0);

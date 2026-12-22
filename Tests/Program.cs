@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json.Nodes;
 using TaskDeck.Core.Monitoring;
 using TaskDeck.Core.Queue;
+using TaskDeck.Core.Remote;
 
 // Doubles as a stand-in for ssh.exe: runs the "remote" command through a real shell on this PC, the way sshd would.
 if (args.Length > 0 && args[0] == "-T") return FakeSsh(args);
@@ -286,6 +288,133 @@ Test("device watcher detects systems and reads load", () =>
     catch (Exception e) { throw new Exception(e.Message + " | " + string.Join(" | ", devices.Select(d => $"{d.Name}: {w.Status(d)}"))); }
     Same(RemoteOs.Posix, found["posix"], "posix"); Same(RemoteOs.Windows, found["windows"], "windows");
     foreach (var d in devices.Take(2)) { var s = w.Status(d); Console.WriteLine($"      {d.Name}: {s.System}, CPU {s.Cpu:0}%, memory {s.MemPercent:0}%, up {s.Uptime}"); Check(s.MemPercent is > 5 and < 100, "memory"); }
+});
+
+// ------------------------------------------------------------ AI apps and the command line
+
+(QueueEngine, DeckServer, string) Served()
+{
+    var dir = Path.Combine(root, "served" + ++dirs);
+    var e = Engine(dir);
+    return (e, new DeckServer(dir, e, d => new DeviceStatus(online.GetValueOrDefault(d.Id, true), online.GetValueOrDefault(d.Id, true) ? "" : "offline"), _ => load), dir);
+}
+JsonObject Ask(string dir, string from, string op, JsonObject? a = null) => DeckLink.Send(dir, from, op, a).GetAwaiter().GetResult();
+string Refused(string dir, string from, string op, JsonObject? a = null) { try { Ask(dir, from, op, a); } catch (DeckException x) { return x.Message; } throw new Exception($"{op} was accepted: {a}"); }
+(int Code, string Out, string Err) Deck(string dir, params string[] a)
+{
+    StringWriter o = new(), x = new();
+    return (CommandLine.Run([.. a, "--data", dir], TextReader.Null, o, x).GetAwaiter().GetResult(), o.ToString(), x.ToString());
+}
+
+Test("a job from a program waits for approval, then runs", () =>
+{
+    var (e, server, dir) = Served(); using var _ = e; using var __ = server;
+    var id = Ask(dir, "Claude Code", "add_job", new() { ["command"] = "echo from outside", ["name"] = "hello" })["id"]!.ToString();
+    Thread.Sleep(1200);
+    var job = e.Jobs().Single();
+    Same(JobState.Queued, job.State, "state before approval"); Same("Claude Code", job.AddedBy, "source");
+    Check(e.StartNow(job.Id) is not null && e.Jobs().Single().State == JobState.Queued, "Start now went around the approval");
+    e.SetHold(job.Id, true); e.SetHold(job.Id, false); e.Update(job); e.Update(new Job { Id = job.Id, Name = "x", Command = "echo edited" }); Thread.Sleep(700);
+    Same(JobState.Queued, e.Jobs().Single().State, "after hold, release and edit"); Same("Claude Code", e.Jobs().Single().AddedBy, "source after edit");
+    e.Approve([job.Id]); Finish(e, job);
+    var done = Ask(dir, "Claude Code", "get_job", new() { ["job"] = id });
+    Same("succeeded", done["status"]!.ToString(), "status"); Same("edited", done["output"]!.ToString().Trim(), "output"); Same(0, done["exit_code"]!.GetValue<int>(), "exit code");
+    Same("needs approval", Ask(dir, "Claude Code", "control_job", new() { ["job"] = id, ["action"] = "run_again" })["status"]!.ToString(), "running it again");
+});
+Test("approval survives a restart, and declining tells the program", () =>
+{
+    var (e, server, dir) = Served();
+    var id = Ask(dir, "Codex", "add_job", new() { ["command"] = "echo x" })["id"]!.ToString();
+    server.Dispose(); e.Dispose();
+    using var again = Engine(dir); using var server2 = new DeckServer(dir, again, _ => new DeviceStatus(true, ""), _ => load);
+    Thread.Sleep(900); Check(again.Jobs().Single() is { State: JobState.Queued, NeedsApproval: true }, "it lost its approval flag");
+    again.Decline([again.Jobs().Single().Id]);
+    var job = Ask(dir, "Codex", "get_job", new() { ["job"] = id });
+    Same("cancelled", job["status"]!.ToString(), "status"); Check(job["message"]!.ToString().Contains("person using this PC declined"), job["message"]!.ToString());
+});
+Test("a program can only change its own jobs until it is trusted", () =>
+{
+    var (e, server, dir) = Served(); using var _ = e; using var __ = server;
+    var mine = J("ping -n 60 127.0.0.1 >nul"); e.Add([mine]); Until(() => Get(e, mine).State == JobState.Running, "start");
+    JsonObject cancel() => new() { ["job"] = mine.Id.ToString(), ["action"] = "cancel" };
+    Check(Refused(dir, "Codex", "control_job", cancel()).Contains("wasn't added by"), "reason");
+    e.SetRunsWithoutAsking("Codex", true);
+    Check(Refused(dir, "Claude", "control_job", cancel()).Contains("wasn't added by"), "trusting one app must not trust another");
+    Ask(dir, "Codex", "control_job", cancel()); Same("Codex stopped it.", Finish(e, mine).Message, "message");
+    var id = Ask(dir, "Codex", "add_job", new() { ["command"] = "exit 3" })["id"]!.ToString();
+    Until(() => Ask(dir, "Codex", "get_job", new() { ["job"] = id })["status"]!.ToString() == "failed", "a trusted app's job to run by itself");
+    e.SetRunsWithoutAsking("Codex", false);
+    Same("needs approval", Ask(dir, "Codex", "add_job", new() { ["command"] = "echo" })["status"]!.ToString(), "after trust is taken away");
+    e.OutsideAccess = false; Check(Refused(dir, "Codex", "list_jobs").Contains("turned off"), "access switch");
+});
+Test("bad requests are refused with a reason", () =>
+{
+    var (e, server, dir) = Served(); using var _ = e; using var __ = server;
+    e.SaveDevice(Ssh("nas", RemoteOs.Posix));
+    void No(string expect, JsonObject a) { var why = Refused(dir, "x", "add_job", a); Check(why.Contains(expect), $"{a} gave: {why}"); }
+    No("command is missing", []); No("command is missing", new() { ["command"] = "  " });
+    No("invisible", new() { ["command"] = "echo safe\u202E" }); No("invisible", new() { ["command"] = "echo a\bb" });
+    No("no device called", new() { ["command"] = "x", ["device"] = "toaster" }); No("can't use the shell", new() { ["command"] = "x", ["device"] = "nas", ["shell"] = "cmd" });
+    No("whole path", new() { ["command"] = "x", ["folder"] = "src" }); No("doesn't exist", new() { ["command"] = "x", ["folder"] = @"C:\no\such" });
+    No("no job with the id", new() { ["command"] = "x", ["after_job"] = "deadbeef" }); No("must be a number", new() { ["command"] = "x", ["max_cpu_percent"] = "lots" });
+    No("must be a number", new() { ["command"] = "x", ["retries"] = 101 }); No("no setting called", new() { ["command"] = "x", ["max_cpu"] = 50 }); No("must be text", new() { ["command"] = new JsonArray("a") });
+    No("isn't a start time", new() { ["command"] = "x", ["start_at"] = "soon" }); No("already passed", new() { ["command"] = "x", ["start_at"] = "2020-01-01T10:00" });
+    Same(0, e.Jobs().Count, "nothing should have been added");
+    for (var i = 0; i < 100; i++) Ask(dir, "x", "add_job", new() { ["command"] = "echo " + i });
+    No("already waiting", new() { ["command"] = "one more" });
+    using var raw = new System.IO.Pipes.NamedPipeClientStream(".", DeckLink.Key(dir), System.IO.Pipes.PipeDirection.InOut); raw.Connect(2000);
+    raw.Write("not json\n"u8); Check(new StreamReader(raw).ReadLine()!.Contains("error"), "garbage"); Ask(dir, "x", "list_devices");
+});
+Test("start times", () =>
+{
+    var now = new DateTime(2026, 5, 10, 21, 0, 0);
+    foreach (var (text, want) in new[] { ("22:30", now.Date.AddHours(22.5)), ("7:05", now.Date.AddDays(1).AddHours(7).AddMinutes(5)), ("+90m", now.AddMinutes(90)), ("+2H", now.AddHours(2)), ("+1.5d", now.AddHours(36)), ("2026-05-12T08:00", new DateTime(2026, 5, 12, 8, 0, 0)), ("2026-05-12 08:00:30", new DateTime(2026, 5, 12, 8, 0, 30)) })
+        Same(want, DeckServer.ReadTime(text, now), text);
+});
+Test("only this account, on this PC, may connect", () =>
+{
+    var (e, server, dir) = Served(); using var _ = e; using var __ = server;
+    using var pipe = new System.IO.Pipes.NamedPipeClientStream(".", DeckLink.Key(dir), System.IO.Pipes.PipeDirection.InOut); pipe.Connect(3000);
+    var rules = System.IO.Pipes.PipesAclExtensions.GetAccessControl(pipe).GetSecurityDescriptorSddlForm(System.Security.AccessControl.AccessControlSections.Access | System.Security.AccessControl.AccessControlSections.Owner);
+    using var me = System.Security.Principal.WindowsIdentity.GetCurrent();
+    Console.WriteLine("      " + rules.Replace(me.User!.Value, "<me>"));
+    Check(rules.Contains(";;;NU)") && System.Text.RegularExpressions.Regex.Matches(rules, @"\(A;").Count == 1 && rules.StartsWith("O:"), rules);
+});
+Test("command line: add, list, wait, exit code", () =>
+{
+    var (e, server, dir) = Served(); using var _ = e; using var __ = server;
+    Same(1, Deck(Path.Combine(root, "nobody"), "list").Code, "exit code with no app"); Check(Deck(Path.Combine(root, "nobody"), "list").Err.Contains("isn't open"), "message with no app");
+    var add = Deck(dir, "add", "echo caf\u00e9 & exit 5", "--name", "t 1", "--at", "+1s"); Same(0, add.Code, add.Err); Check(add.Out.Contains("needs approval: t 1"), add.Out);
+    var id = add.Out[..8]; var job = e.Jobs().Single();
+    Same(Environment.CurrentDirectory, job.WorkingDir, "current folder"); Check(Deck(dir, "list").Out.Contains(id), "list");
+    e.Approve([job.Id]);
+    var wait = Deck(dir, "wait", id); Same(5, wait.Code, "exit code"); Check(wait.Out.Contains("caf\u00e9"), wait.Out);
+    Check(Deck(dir, "add", "npm", "test").Err.Contains("in quotes"), "unquoted command"); Check(Deck(dir, "add", "x", "--nmae", "y").Err.Contains("--nmae"), "misspelled option"); Same(0, Deck(dir, "devices").Code, "devices");
+    Same(1, e.Jobs().Count, "jobs");
+});
+Test("MCP: a whole conversation", () =>
+{
+    var (e, server, dir) = Served(); using var _ = e; using var __ = server;
+    using var toServer = new System.IO.Pipes.AnonymousPipeServerStream(); using var fromServer = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.In);
+    var input = new StreamReader(new System.IO.Pipes.AnonymousPipeClientStream(System.IO.Pipes.PipeDirection.In, toServer.ClientSafePipeHandle)); var output = new StreamWriter(new System.IO.Pipes.AnonymousPipeClientStream(System.IO.Pipes.PipeDirection.Out, fromServer.ClientSafePipeHandle));
+    var run = new McpServer(dir, null, input, output).Run();
+    var read = new StreamReader(fromServer); var next = 0;
+    void Send(string s) { toServer.Write(Encoding.UTF8.GetBytes(s + "\n")); toServer.Flush(); }
+    JsonObject Next() { var t = read.ReadLineAsync(); Check(t.Wait(15000), "no answer"); return JsonNode.Parse(t.Result!)!.AsObject(); }
+    JsonObject Call(string method, string p) { Send($$"""{"jsonrpc":"2.0","id":{{++next}},"method":"{{method}}","params":{{p}} }"""); var r = Next(); Same(next, r["id"]!.GetValue<int>(), "id"); return r; }
+    var hello = Call("initialize", """{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"1"}}""")["result"]!;
+    Same("2025-06-18", hello["protocolVersion"]!.ToString(), "version");
+    Send("""{"jsonrpc":"2.0","method":"notifications/initialized"}"""); // must not be answered
+    var tools = Call("tools/list", "{}")["result"]!["tools"]!.AsArray(); Same("add_job list_jobs get_job control_job list_devices", string.Join(' ', tools.Select(t => t!["name"])), "tools");
+    var added = Call("tools/call", """{"name":"add_job","arguments":{"command":"echo one\necho two","retries":1}}""")["result"]!;
+    Same(false, added["isError"]!.GetValue<bool>(), added.ToString()); var id = JsonNode.Parse(added["content"]![0]!["text"]!.ToString())!["id"]!.ToString();
+    Same("Claude Code", e.Jobs().Single().AddedBy, "name"); Same(1, e.Jobs().Single().Retries, "retries");
+    // Waiting for one job must not block anything else.
+    Send($$$"""{"jsonrpc":"2.0","id":"w","method":"tools/call","params":{"name":"get_job","arguments":{"job":"{{{id}}}","wait_seconds":20} } }"""); Call("ping", "{}");
+    e.Approve([e.Jobs().Single().Id]); var waited = Next(); Same("w", waited["id"]!.ToString(), "id"); Check(waited.ToString().Contains("succeeded") && waited.ToString().Contains("two"), waited.ToString());
+    Check(Call("tools/call", """{"name":"nope"}""")["result"]!["isError"]!.GetValue<bool>(), "unknown tool"); Same(-32601, Call("nope", "{}")["error"]!["code"]!.GetValue<int>(), "unknown method");
+    Send("{ nope"); Same(-32700, Next()["error"]!["code"]!.GetValue<int>(), "bad JSON");
+    toServer.Dispose(); Check(run.Wait(5000), "it should stop when the AI app closes");
 });
 
 // ------------------------------------------------------------ monitoring, compared with what Windows reports elsewhere
