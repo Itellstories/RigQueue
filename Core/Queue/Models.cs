@@ -95,11 +95,10 @@ public sealed record DeviceStatus(bool Online, string Message)
 /// <summary>What the scheduler compares start conditions with. Null means "not measured on that device".</summary>
 public sealed record Load(double? Cpu, double? Gpu, double? FreeMemoryGb);
 
-/// <summary>A program that has used the queue from outside the window. It names itself, so this is a convenience and not a lock.</summary>
+/// <summary>A program that has used the queue from outside the window. It names itself.</summary>
 public sealed class OutsideApp
 {
     public string Name { get; set; } = "";
-    public bool RunsWithoutAsking { get; set; }
     public DateTime LastSeen { get; set; }
 
     public OutsideApp Clone() => (OutsideApp)MemberwiseClone();
@@ -108,6 +107,8 @@ public sealed class OutsideApp
 public sealed class DeckState
 {
     public bool OutsideAccess { get; set; } = true;
+    /// <summary>Jobs added by programs wait for approval in the window. Off, because the app that adds them has usually asked already.</summary>
+    public bool ApproveFirst { get; set; }
     public List<OutsideApp> OutsideApps { get; set; } = [];
     public bool QueuePaused { get; set; }
     public List<Job> Jobs { get; set; } = [];

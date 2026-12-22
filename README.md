@@ -23,7 +23,7 @@ A Windows desktop app that shows what Task Manager shows, and runs a queue of co
 **AI apps, scripts and terminals**
 - Claude, Codex and other AI apps that support MCP can add jobs, check on them and read their output.
 - `deck.exe` does the same from a terminal or a script.
-- Everything added this way waits until you approve it. See [Let AI apps use the queue](#let-ai-apps-use-the-queue).
+- Jobs added this way run back to back like any other. See [Let AI apps use the queue](#let-ai-apps-use-the-queue).
 
 **Monitoring**
 - CPU (each thread too), memory, disks, network and GPU, with up to 15 minutes of history. The graphs mark when each job ran.
@@ -46,7 +46,7 @@ The app isn't code-signed, so Windows SmartScreen or your antivirus may check it
 
 Open the **AI apps** page in Task Deck. It has the text to copy for Claude Code, the Claude desktop app and Codex, with the right path filled in. For any other app that supports MCP over standard input and output, the command is `deck.exe mcp`.
 
-Then ask in your own words, such as "queue the test suite for 22:30" or "run this on my phone once the build has succeeded".
+Then ask in your own words, such as "queue the test suite for 22:30" or "build, test and package these three projects, one after another". An AI can add a whole list in one step, so its app only has to ask you once.
 
 From a terminal or a script:
 
@@ -60,12 +60,11 @@ deck wait 1a2b3c4d
 `deck help` lists everything. `deck wait` ends with the job's own exit code.
 
 What keeps this in check:
-- A job doesn't run until you approve it on the Queue page, where you see the exact command. You can let an app run without asking on the AI apps page.
-- Until then an app can only change jobs that it added. It can see all jobs and their output.
+- Jobs run without a second question, because the AI app normally asks before it adds them. If you have told that app never to ask, nothing asks: anything it adds runs.
+- To check every job in Task Deck first, turn on *Ask me in Task Deck before a job they add runs* on the AI apps page. Apps can then only change their own jobs.
+- Connected apps can see all jobs and their output.
 - Only programs running under your Windows account on this PC can connect. Nothing listens on the network, so the web and phone versions of ChatGPT and Claude can't reach it.
 - One switch on the AI apps page turns all of it off.
-
-Approval protects you from an AI's mistakes, not from harmful software. Apps tell Task Deck their own names, and a program running under your account can already run commands without Task Deck.
 
 Task Deck has to be open for any of this to work.
 

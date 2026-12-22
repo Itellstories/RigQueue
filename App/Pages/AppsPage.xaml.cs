@@ -12,9 +12,7 @@ public sealed class AppRow(string name) : Vm
 {
     public string Name { get; } = name;
     string _detail = "";
-    bool _trusted;
     public string Detail { get => _detail; set => Set(ref _detail, value); }
-    public bool Trusted { get => _trusted; set => Set(ref _trusted, value); }
 }
 
 public sealed record AppSetup(string Name, string How, string Text) { public string CopyName => $"Copy for {Name}"; }
@@ -54,6 +52,7 @@ public partial class AppsPage : UserControl, IPage
     public void Refresh()
     {
         Access.IsChecked = App.Queue.OutsideAccess;
+        Approve.IsChecked = App.Queue.ApproveFirst;
         var known = _apps.ToDictionary(a => a.Name);
         var jobs = App.Queue.Jobs();
         _apps.Sync(App.Queue.OutsideApps().OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).Select(a =>
@@ -61,7 +60,6 @@ public partial class AppsPage : UserControl, IPage
             var row = known.GetValueOrDefault(a.Name) ?? new AppRow(a.Name);
             var count = jobs.Count(j => j.AddedBy.Equals(a.Name, StringComparison.OrdinalIgnoreCase));
             row.Detail = $"Last used the queue {(a.LastSeen.Date == DateTime.Today ? $"at {a.LastSeen:t}" : $"on {a.LastSeen:d MMM}")}{(count == 0 ? "" : count == 1 ? ", 1 job in the list" : $", {count} jobs in the list")}";
-            row.Trusted = a.RunsWithoutAsking;
             return row;
         }).ToList());
         NoneYet.Visibility = _apps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -75,23 +73,10 @@ public partial class AppsPage : UserControl, IPage
         if (on != App.Queue.OutsideAccess) App.Queue.OutsideAccess = on;
     }
 
-    void TrustChanged(object sender, RoutedEventArgs e)
+    void ApproveChanged(object sender, RoutedEventArgs e)
     {
-        var box = (CheckBox)sender;
-        var on = box.IsChecked == true;
-        if (box.DataContext is not AppRow row || on == App.Queue.RunsWithoutAsking(row.Name)) return;
-        Dispatcher.BeginInvoke(() => Trust(box, row, on)); // a question asked from inside this event would hang the assistive tool that caused it
-    }
-
-    static void Trust(CheckBox box, AppRow row, bool on)
-    {
-        if (on && !App.Ask($"Let {row.Name} run commands without asking you?\n\nIt will be able to run anything on this PC and your devices, and to stop or repeat any job. Jobs that are already waiting still need your approval."))
-        {
-            box.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, false);
-            return;
-        }
-        App.Queue.SetRunsWithoutAsking(row.Name, on);
-        row.Trusted = on;
+        var on = Approve.IsChecked == true;
+        if (on != App.Queue.ApproveFirst) App.Queue.ApproveFirst = on;
     }
 
     void Forget(object sender, RoutedEventArgs e) => App.Queue.ForgetApp(((AppRow)((Button)sender).DataContext).Name);

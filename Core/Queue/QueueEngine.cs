@@ -256,10 +256,14 @@ public sealed class QueueEngine : IDisposable
         set => Change(() => _state.OutsideAccess = value);
     }
 
+    public bool ApproveFirst
+    {
+        get { lock (_lock) return _state.ApproveFirst; }
+        set => Change(() => _state.ApproveFirst = value);
+    }
+
     public List<OutsideApp> OutsideApps() { lock (_lock) return _state.OutsideApps.Select(a => a.Clone()).ToList(); }
     OutsideApp? FindApp(string name) => _state.OutsideApps.Find(a => a.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-    public bool RunsWithoutAsking(string app) { lock (_lock) return FindApp(app)?.RunsWithoutAsking == true; }
-    public void SetRunsWithoutAsking(string app, bool on) => Change(() => { if (FindApp(app) is { } a) a.RunsWithoutAsking = on; });
     public void ForgetApp(string app) => Change(() => _state.OutsideApps.RemoveAll(a => a.Name.Equals(app, StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>Remembers a program so it shows up in the list of apps.</summary>
@@ -271,7 +275,7 @@ public sealed class QueueEngine : IDisposable
             if (FindApp(name) is { } known) { known.LastSeen = DateTime.Now; return; }
             _state.OutsideApps.Add(new OutsideApp { Name = name, LastSeen = DateTime.Now });
             // Programs pick their own names, so don't let one fill the list.
-            if (_state.OutsideApps.Count > 30 && _state.OutsideApps.Where(a => !a.RunsWithoutAsking).MinBy(a => a.LastSeen) is { } oldest) _state.OutsideApps.Remove(oldest);
+            if (_state.OutsideApps.Count > 30 && _state.OutsideApps.MinBy(a => a.LastSeen) is { } oldest) _state.OutsideApps.Remove(oldest);
         });
     }
 

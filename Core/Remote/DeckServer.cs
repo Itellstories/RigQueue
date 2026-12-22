@@ -11,12 +11,12 @@ namespace TaskDeck.Core.Remote;
 
 /// <summary>
 /// Lets AI apps and the command line use the queue of the running app. Only this Windows account on this PC can connect.
-/// What a program adds waits for approval in the window, and it can only change its own jobs, unless the person has let it
-/// run without asking.
+/// What a program adds joins the queue like any other job. The person can choose to approve such jobs in the window first;
+/// programs can then only change their own.
 /// </summary>
 public sealed partial class DeckServer : IDisposable
 {
-    const int MaxWaiting = 100;
+    const int MaxWaiting = 500;
 
     readonly string _name;
     readonly QueueEngine _queue;
@@ -93,6 +93,7 @@ public sealed partial class DeckServer : IDisposable
             var result = op switch
             {
                 "add_job" => AddJob(from, args),
+                "add_jobs" => AddJobs(from, args),
                 "list_jobs" => ListJobs(args),
                 "get_job" => GetJob(args),
                 "control_job" => ControlJob(from, args),
@@ -110,10 +111,43 @@ public sealed partial class DeckServer : IDisposable
 
     JsonObject AddJob(string from, Args args)
     {
+        var job = Build(from, args);
+        MakeRoom(1);
+        _queue.Add([job]);
+        return Describe(Find(job.Id.ToString()), true);
+    }
+
+    /// <summary>Adds a whole list or, when something in it is wrong, none of it.</summary>
+    JsonObject AddJobs(string from, Args args)
+    {
+        var items = args.List("jobs");
+        var stop = args.Flag("stop_on_failure");
+        args.Done();
+        if (items.Count == 0) throw new DeckException("jobs is empty. Give at least one job.");
+        var jobs = new List<Job>();
+        foreach (var item in items)
+        {
+            try { jobs.Add(Build(from, new Args(item))); }
+            catch (DeckException e) when (items.Count > 1) { throw new DeckException($"Nothing was added. Job {jobs.Count + 1} of {items.Count}: {e.Message}"); }
+            if (stop && jobs.Count > 1) jobs[^1].AfterJobId ??= jobs[^2].Id;
+        }
+        MakeRoom(jobs.Count);
+        _queue.Add(jobs);
+        return new JsonObject { ["now"] = Time(DateTime.Now), ["queue_paused"] = _queue.QueuePaused, ["jobs"] = new JsonArray([.. jobs.Select(j => (JsonNode)Describe(Find(j.Id.ToString()), false))]) };
+    }
+
+    void MakeRoom(int count)
+    {
+        if (_queue.Jobs().Count(j => j.AddedBy.Length > 0 && j.State == JobState.Queued) + count > MaxWaiting)
+            throw new DeckException($"Programs can have at most {MaxWaiting} jobs waiting. Let some finish or cancel them first.");
+    }
+
+    Job Build(string from, Args args)
+    {
         var command = args.Text("command")?.ReplaceLineEndings("\n").Trim() ?? "";
         if (command.Length == 0) throw new DeckException("command is missing. Give the command to run.");
         if (command.Length > 30_000) throw new DeckException("The command is too long. Save it as a script file and run that instead.");
-        // The person approves what they can see, so refuse text that is displayed differently from what would run.
+        // People judge a job by what they can see, so refuse text that is displayed differently from what would run.
         if (command.Any(c => char.IsControl(c) && c is not ('\n' or '\t') || IsHidden(c))) throw new DeckException("The command contains invisible control characters. Remove them and try again.");
 
         var device = FindDevice(args.Text("device"));
@@ -140,13 +174,10 @@ public sealed partial class DeckServer : IDisposable
             NotBefore = args.Text("start_at") is { Length: > 0 } at ? ReadTime(at, DateTime.Now) : null,
             MaxCpu = args.Number("max_cpu_percent", 1, 100), MaxGpu = args.Number("max_gpu_percent", 1, 100), MinFreeMemoryGb = args.Number("min_free_memory_gb", 0.1, 4096),
             TimeoutMinutes = args.Number("time_limit_minutes", 0.1, 100_000), Retries = (int)(args.Number("retries", 0, 100) ?? 0),
-            AddedBy = from, NeedsApproval = !_queue.RunsWithoutAsking(from)
+            AddedBy = from, NeedsApproval = _queue.ApproveFirst
         };
         args.Done();
-        if (_queue.Jobs().Count(j => j.AddedBy.Length > 0 && j.State == JobState.Queued) >= MaxWaiting)
-            throw new DeckException($"{MaxWaiting} jobs added by programs are already waiting. Let some finish or cancel them first.");
-        _queue.Add([job]);
-        return Describe(Find(job.Id.ToString()), true);
+        return job;
     }
 
     JsonObject ListJobs(Args args)
@@ -186,9 +217,9 @@ public sealed partial class DeckServer : IDisposable
         var job = Find(args.Text("job") ?? "");
         var action = args.Text("action")?.ToLowerInvariant() ?? "";
         args.Done();
-        var trusted = _queue.RunsWithoutAsking(from);
-        if (!trusted && !job.AddedBy.Equals(from, StringComparison.OrdinalIgnoreCase))
-            throw new DeckException($"“{job.Name}” wasn't added by {from}, so it can't change it. The person using this PC can allow that on the AI apps page in Task Deck.");
+        var approve = _queue.ApproveFirst;
+        if (approve && !job.AddedBy.Equals(from, StringComparison.OrdinalIgnoreCase))
+            throw new DeckException($"“{job.Name}” wasn't added by {from}, so it can't change it. That needs the approval setting on the AI apps page in Task Deck to be off.");
 
         void Need(bool ok, string problem) { if (!ok) throw new DeckException($"“{job.Name}” {problem}"); }
         switch (action)
@@ -207,7 +238,7 @@ public sealed partial class DeckServer : IDisposable
                 break;
             case "run_again":
                 Need(job.IsFinished, "hasn't ended yet.");
-                _queue.RunAgain(job.Id, !trusted);
+                _queue.RunAgain(job.Id, approve);
                 break;
             default: throw new DeckException("action must be cancel, pause, resume, hold, release or run_again.");
         }
@@ -349,6 +380,14 @@ public sealed partial class DeckServer : IDisposable
         {
             _known.Add(name);
             return values[name] switch { null => null, JsonValue v => v.ToString(), _ => throw new DeckException($"{name} must be text.") };
+        }
+
+        public bool Flag(string name) => Text(name)?.ToLowerInvariant() switch { null or "" or "false" => false, "true" => true, _ => throw new DeckException($"{name} must be true or false.") };
+
+        public List<JsonObject> List(string name)
+        {
+            _known.Add(name);
+            return values[name] is JsonArray list && list.All(i => i is JsonObject) ? [.. list.Select(i => (JsonObject)i!)] : throw new DeckException($"{name} must be a list of jobs.");
         }
 
         public double? Number(string name, double min, double max)

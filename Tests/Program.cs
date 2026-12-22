@@ -306,9 +306,23 @@ string Refused(string dir, string from, string op, JsonObject? a = null) { try {
     return (CommandLine.Run([.. a, "--data", dir], TextReader.Null, o, x).GetAwaiter().GetResult(), o.ToString(), x.ToString());
 }
 
-Test("a job from a program waits for approval, then runs", () =>
+Test("a list from a program runs back to back, in order, without asking", () =>
 {
     var (e, server, dir) = Served(); using var _ = e; using var __ = server;
+    JsonObject one(string c) => new() { ["command"] = c };
+    var added = Ask(dir, "Claude Code", "add_jobs", new() { ["jobs"] = new JsonArray(one("echo a"), one("exit 1"), one("echo c"), one("echo d")) })["jobs"]!.AsArray();
+    Same(4, added.Count, "jobs"); Until(() => e.Jobs().All(j => j.IsFinished), "all to finish");
+    var jobs = e.Jobs(); Same("Succeeded Failed Succeeded Succeeded", string.Join(' ', jobs.Select(j => j.State)), "a failure must not stop the rest");
+    for (var i = 1; i < 4; i++) { var gap = jobs[i].Started!.Value - jobs[i - 1].Finished!.Value; Check(gap >= TimeSpan.Zero && gap < TimeSpan.FromSeconds(0.5), $"job {i + 1} started {gap.TotalSeconds:0.00} s after the one before"); }
+    var chain = Ask(dir, "Claude Code", "add_jobs", new() { ["stop_on_failure"] = true, ["jobs"] = new JsonArray(one("echo a"), one("exit 1"), one("echo c"), one("echo d")) })["jobs"]!.AsArray().Select(j => j!["id"]!.ToString()).ToList();
+    Until(() => e.Jobs().All(j => j.IsFinished), "the second list");
+    Same("succeeded failed skipped skipped", string.Join(' ', chain.Select(id => Ask(dir, "x", "get_job", new() { ["job"] = id })["status"])), "stop on failure");
+    var why = Refused(dir, "x", "add_jobs", new() { ["jobs"] = new JsonArray(one("echo a"), new JsonObject { ["command"] = "x", ["device"] = "toaster" }) });
+    Check(why.Contains("Nothing was added. Job 2 of 2") && e.Jobs().Count == 8, why); Refused(dir, "x", "add_jobs", new() { ["jobs"] = new JsonArray() }); Refused(dir, "x", "add_jobs", new() { ["jobs"] = "echo" });
+});
+Test("with approval on, a job from a program waits for it, then runs", () =>
+{
+    var (e, server, dir) = Served(); using var _ = e; using var __ = server; e.ApproveFirst = true;
     var id = Ask(dir, "Claude Code", "add_job", new() { ["command"] = "echo from outside", ["name"] = "hello" })["id"]!.ToString();
     Thread.Sleep(1200);
     var job = e.Jobs().Single();
@@ -323,7 +337,7 @@ Test("a job from a program waits for approval, then runs", () =>
 });
 Test("approval survives a restart, and declining tells the program", () =>
 {
-    var (e, server, dir) = Served();
+    var (e, server, dir) = Served(); e.ApproveFirst = true;
     var id = Ask(dir, "Codex", "add_job", new() { ["command"] = "echo x" })["id"]!.ToString();
     server.Dispose(); e.Dispose();
     using var again = Engine(dir); using var server2 = new DeckServer(dir, again, _ => new DeviceStatus(true, ""), _ => load);
@@ -332,19 +346,18 @@ Test("approval survives a restart, and declining tells the program", () =>
     var job = Ask(dir, "Codex", "get_job", new() { ["job"] = id });
     Same("cancelled", job["status"]!.ToString(), "status"); Check(job["message"]!.ToString().Contains("person using this PC declined"), job["message"]!.ToString());
 });
-Test("a program can only change its own jobs until it is trusted", () =>
+Test("with approval on, a program can only change its own jobs", () =>
 {
-    var (e, server, dir) = Served(); using var _ = e; using var __ = server;
+    var (e, server, dir) = Served(); using var _ = e; using var __ = server; e.ApproveFirst = true;
     var mine = J("ping -n 60 127.0.0.1 >nul"); e.Add([mine]); Until(() => Get(e, mine).State == JobState.Running, "start");
     JsonObject cancel() => new() { ["job"] = mine.Id.ToString(), ["action"] = "cancel" };
     Check(Refused(dir, "Codex", "control_job", cancel()).Contains("wasn't added by"), "reason");
-    e.SetRunsWithoutAsking("Codex", true);
-    Check(Refused(dir, "Claude", "control_job", cancel()).Contains("wasn't added by"), "trusting one app must not trust another");
+    e.ApproveFirst = false;
     Ask(dir, "Codex", "control_job", cancel()); Same("Codex stopped it.", Finish(e, mine).Message, "message");
     var id = Ask(dir, "Codex", "add_job", new() { ["command"] = "exit 3" })["id"]!.ToString();
-    Until(() => Ask(dir, "Codex", "get_job", new() { ["job"] = id })["status"]!.ToString() == "failed", "a trusted app's job to run by itself");
-    e.SetRunsWithoutAsking("Codex", false);
-    Same("needs approval", Ask(dir, "Codex", "add_job", new() { ["command"] = "echo" })["status"]!.ToString(), "after trust is taken away");
+    Until(() => Ask(dir, "Codex", "get_job", new() { ["job"] = id })["status"]!.ToString() == "failed", "a job to run by itself");
+    e.ApproveFirst = true;
+    Same("needs approval", Ask(dir, "Codex", "add_job", new() { ["command"] = "echo" })["status"]!.ToString(), "after turning approval on again");
     e.OutsideAccess = false; Check(Refused(dir, "Codex", "list_jobs").Contains("turned off"), "access switch");
 });
 Test("bad requests are refused with a reason", () =>
@@ -359,9 +372,9 @@ Test("bad requests are refused with a reason", () =>
     No("no job with the id", new() { ["command"] = "x", ["after_job"] = "deadbeef" }); No("must be a number", new() { ["command"] = "x", ["max_cpu_percent"] = "lots" });
     No("must be a number", new() { ["command"] = "x", ["retries"] = 101 }); No("no setting called", new() { ["command"] = "x", ["max_cpu"] = 50 }); No("must be text", new() { ["command"] = new JsonArray("a") });
     No("isn't a start time", new() { ["command"] = "x", ["start_at"] = "soon" }); No("already passed", new() { ["command"] = "x", ["start_at"] = "2020-01-01T10:00" });
-    Same(0, e.Jobs().Count, "nothing should have been added");
-    for (var i = 0; i < 100; i++) Ask(dir, "x", "add_job", new() { ["command"] = "echo " + i });
-    No("already waiting", new() { ["command"] = "one more" });
+    Same(0, e.Jobs().Count, "nothing should have been added"); e.SetQueuePaused(true);
+    for (var i = 0; i < 500; i++) Ask(dir, "x", "add_job", new() { ["command"] = "echo " + i });
+    No("at most 500", new() { ["command"] = "one more" });
     using var raw = new System.IO.Pipes.NamedPipeClientStream(".", DeckLink.Key(dir), System.IO.Pipes.PipeDirection.InOut); raw.Connect(2000);
     raw.Write("not json\n"u8); Check(new StreamReader(raw).ReadLine()!.Contains("error"), "garbage"); Ask(dir, "x", "list_devices");
 });
@@ -384,10 +397,9 @@ Test("command line: add, list, wait, exit code", () =>
 {
     var (e, server, dir) = Served(); using var _ = e; using var __ = server;
     Same(1, Deck(Path.Combine(root, "nobody"), "list").Code, "exit code with no app"); Check(Deck(Path.Combine(root, "nobody"), "list").Err.Contains("isn't open"), "message with no app");
-    var add = Deck(dir, "add", "echo caf\u00e9 & exit 5", "--name", "t 1", "--at", "+1s"); Same(0, add.Code, add.Err); Check(add.Out.Contains("needs approval: t 1"), add.Out);
+    var add = Deck(dir, "add", "echo caf\u00e9 & exit 5", "--name", "t 1", "--at", "+1s"); Same(0, add.Code, add.Err); Check(add.Out.Contains("waiting: t 1"), add.Out);
     var id = add.Out[..8]; var job = e.Jobs().Single();
     Same(Environment.CurrentDirectory, job.WorkingDir, "current folder"); Check(Deck(dir, "list").Out.Contains(id), "list");
-    e.Approve([job.Id]);
     var wait = Deck(dir, "wait", id); Same(5, wait.Code, "exit code"); Check(wait.Out.Contains("caf\u00e9"), wait.Out);
     Check(Deck(dir, "add", "npm", "test").Err.Contains("in quotes"), "unquoted command"); Check(Deck(dir, "add", "x", "--nmae", "y").Err.Contains("--nmae"), "misspelled option"); Same(0, Deck(dir, "devices").Code, "devices");
     Same(1, e.Jobs().Count, "jobs");
@@ -405,13 +417,14 @@ Test("MCP: a whole conversation", () =>
     var hello = Call("initialize", """{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"1"}}""")["result"]!;
     Same("2025-06-18", hello["protocolVersion"]!.ToString(), "version");
     Send("""{"jsonrpc":"2.0","method":"notifications/initialized"}"""); // must not be answered
-    var tools = Call("tools/list", "{}")["result"]!["tools"]!.AsArray(); Same("add_job list_jobs get_job control_job list_devices", string.Join(' ', tools.Select(t => t!["name"])), "tools");
-    var added = Call("tools/call", """{"name":"add_job","arguments":{"command":"echo one\necho two","retries":1}}""")["result"]!;
-    Same(false, added["isError"]!.GetValue<bool>(), added.ToString()); var id = JsonNode.Parse(added["content"]![0]!["text"]!.ToString())!["id"]!.ToString();
+    e.SetQueuePaused(true);
+    var tools = Call("tools/list", "{}")["result"]!["tools"]!.AsArray(); Same("add_jobs list_jobs get_job control_job list_devices", string.Join(' ', tools.Select(t => t!["name"])), "tools");
+    var added = Call("tools/call", """{"name":"add_jobs","arguments":{"jobs":[{"command":"echo one\necho two","retries":1}]}}""")["result"]!;
+    Same(false, added["isError"]!.GetValue<bool>(), added.ToString()); var id = JsonNode.Parse(added["content"]![0]!["text"]!.ToString())!["jobs"]![0]!["id"]!.ToString();
     Same("Claude Code", e.Jobs().Single().AddedBy, "name"); Same(1, e.Jobs().Single().Retries, "retries");
     // Waiting for one job must not block anything else.
     Send($$$"""{"jsonrpc":"2.0","id":"w","method":"tools/call","params":{"name":"get_job","arguments":{"job":"{{{id}}}","wait_seconds":20} } }"""); Call("ping", "{}");
-    e.Approve([e.Jobs().Single().Id]); var waited = Next(); Same("w", waited["id"]!.ToString(), "id"); Check(waited.ToString().Contains("succeeded") && waited.ToString().Contains("two"), waited.ToString());
+    e.SetQueuePaused(false); var waited = Next(); Same("w", waited["id"]!.ToString(), "id"); Check(waited.ToString().Contains("succeeded") && waited.ToString().Contains("two"), waited.ToString());
     Check(Call("tools/call", """{"name":"nope"}""")["result"]!["isError"]!.GetValue<bool>(), "unknown tool"); Same(-32601, Call("nope", "{}")["error"]!["code"]!.GetValue<int>(), "unknown method");
     Send("{ nope"); Same(-32700, Next()["error"]!["code"]!.GetValue<int>(), "bad JSON");
     toServer.Dispose(); Check(run.Wait(5000), "it should stop when the AI app closes");

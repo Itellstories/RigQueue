@@ -6,24 +6,24 @@
     </DockPanel>
     <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
       <StackPanel Margin="0,0,8,0">
-        <TextBlock Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,16"
-                   Text="Claude, Codex and other AI apps on this PC can add jobs and check on them. Each job they add waits on the Queue page until you approve it, and they can only change their own jobs."/>
+        <TextBlock Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,10"
+                   Text="Claude, Codex and other AI apps on this PC can fill the queue and check on it. Their jobs run back to back like your own."/>
+        <CheckBox x:Name="Approve" Content="Ask me in Task Deck before a job they add runs" Checked="ApproveChanged" Unchecked="ApproveChanged"/>
+        <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,20"
+                   Text="Leave this off if the app already asks you first. With it on, each job waits on the Queue page for your approval, and apps can only change their own jobs."/>
 
-        <TextBlock Text="Apps that have connected" Style="{StaticResource Heading}" Margin="0,0,0,4"/>
-        <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,0,0,8"
-                   Text="An app that runs without asking can start any command on this PC and your devices, and change any job. Apps choose their own names, so only turn this on if you trust everything that runs under your account."/>
+        <TextBlock Text="Apps that have connected" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
         <Border Background="{DynamicResource Panel}" CornerRadius="6" Padding="16,2">
           <StackPanel>
             <ItemsControl x:Name="Known" Focusable="False">
               <ItemsControl.ItemTemplate><DataTemplate>
                 <Grid MinHeight="50">
-                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                   <StackPanel VerticalAlignment="Center" Margin="0,6">
                     <TextBlock Text="{Binding Name}" Style="{StaticResource Body}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                     <TextBlock Text="{Binding Detail}" Style="{StaticResource Dim}"/>
                   </StackPanel>
-                  <CheckBox Grid.Column="1" Content="Run without asking" IsChecked="{Binding Trusted, Mode=OneWay}" Checked="TrustChanged" Unchecked="TrustChanged" VerticalAlignment="Center" Margin="0,0,16,0"/>
-                  <Button Grid.Column="2" Content="Remove" Click="Forget" VerticalAlignment="Center" ToolTip="Takes it off this list. It shows up again if it reconnects."/>
+                  <Button Grid.Column="1" Content="Remove" Click="Forget" VerticalAlignment="Center" ToolTip="Takes it off this list. It shows up again if it reconnects."/>
                 </Grid>
               </DataTemplate></ItemsControl.ItemTemplate>
             </ItemsControl>
