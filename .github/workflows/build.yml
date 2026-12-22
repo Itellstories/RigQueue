@@ -1,0 +1,53 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Test
+        run: dotnet run --project Tests/TaskDeck.Tests.csproj -c Release
+
+      # One file that runs without installing .NET
+      - name: Publish
+        run: >
+          dotnet publish App/TaskDeck.csproj -c Release -r win-x64 --self-contained -o out
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TaskDeck
+          path: out/TaskDeck.exe
+          if-no-files-found: error
+
+  # Pushing a tag such as v1.0.0 also puts the app on the Releases page.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TaskDeck
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" TaskDeck.exe --repo "$GITHUB_REPOSITORY" --title "Task Deck $TAG" --generate-notes

@@ -1,0 +1,58 @@
+<UserControl x:Class="TaskDeck.Pages.DevicesPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <DockPanel>
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+      <Button DockPanel.Dock="Right" Content="Add computer" Click="AddComputer" Style="{DynamicResource AccentButtonStyle}"/>
+      <TextBlock Text="Devices" Style="{StaticResource Title}"/>
+    </DockPanel>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+      <StackPanel Margin="0,0,8,0">
+        <TextBlock Text="Can run jobs" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
+        <TextBlock x:Name="Notice" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,10" Visibility="Collapsed"/>
+        <Border Background="{DynamicResource Panel}" CornerRadius="6" Padding="16,2">
+          <ItemsControl x:Name="Targets" Focusable="False">
+            <ItemsControl.ItemTemplate><DataTemplate>
+              <Grid MinHeight="66">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="28"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock Style="{StaticResource Icon}" Text="{Binding Glyph}" FontSize="17" Foreground="{DynamicResource Ink}"/>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,8,16,8">
+                  <TextBlock Text="{Binding Name}" Style="{StaticResource Body}" FontWeight="SemiBold"/>
+                  <TextBlock Text="{Binding Detail}" Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0" ToolTip="How many jobs may run here at the same time">
+                  <TextBlock Text="Jobs at once" Style="{StaticResource Dim}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <ComboBox ItemsSource="{Binding SlotChoices}" SelectedItem="{Binding Slots}" Width="68" AutomationProperties.Name="Jobs at once"/>
+                </StackPanel>
+                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                  <Button Content="Set up sign-in" Click="SignIn" Visibility="{Binding SignInVisibility}" Margin="0,0,6,0"/>
+                  <Button Content="Edit" Click="Edit" Visibility="{Binding EditVisibility}" Margin="0,0,6,0"/>
+                  <Button Content="{Binding PauseLabel}" Click="Pause" Margin="0,0,6,0" ToolTip="Running jobs keep going. No new ones start on this device."/>
+                  <Button Content="Remove" Click="Remove" Visibility="{Binding RemoveVisibility}"/>
+                </StackPanel>
+              </Grid>
+            </DataTemplate></ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </Border>
+
+        <TextBlock Text="Plugged into this PC" Style="{StaticResource Heading}" Margin="0,24,0,4"/>
+        <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,0,0,8"
+                   Text="Give a device its own line in the queue when jobs need it to themselves, such as flashing a board or testing a camera. Its jobs wait while it's unplugged."/>
+        <Border Background="{DynamicResource Panel}" CornerRadius="6" Padding="16,2">
+          <StackPanel>
+            <ItemsControl x:Name="Attached" Focusable="False">
+              <ItemsControl.ItemTemplate><DataTemplate>
+                <Grid MinHeight="46">
+                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="210"/><ColumnDefinition Width="150"/></Grid.ColumnDefinitions>
+                  <TextBlock Text="{Binding Name}" Style="{StaticResource Body}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock Grid.Column="1" Text="{Binding Type}" Style="{StaticResource Dim}" VerticalAlignment="Center"/>
+                  <Button Grid.Column="2" Content="Add to queue" Click="UseAttached" HorizontalAlignment="Right" Visibility="{Binding AddVisibility}"/>
+                  <TextBlock Grid.Column="2" Text="In the queue" Style="{StaticResource Dim}" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="{Binding InUseVisibility}"/>
+                </Grid>
+              </DataTemplate></ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock x:Name="NoAttached" Text="Looking for devices" Style="{StaticResource Dim}" Margin="0,14"/>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</UserControl>

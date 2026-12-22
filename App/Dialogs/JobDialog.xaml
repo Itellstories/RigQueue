@@ -1,0 +1,60 @@
+<Window x:Class="TaskDeck.Dialogs.JobDialog" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Add job" Width="600" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="{DynamicResource Plane}">
+  <Window.Resources>
+    <Style x:Key="Label" TargetType="TextBlock" BasedOn="{StaticResource Body}"><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="Margin" Value="0,0,12,0"/></Style>
+    <Style x:Key="Unit" TargetType="TextBlock" BasedOn="{StaticResource Dim}"><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="Margin" Value="6,0,18,0"/></Style>
+  </Window.Resources>
+  <StackPanel Margin="22,18,22,20">
+    <TextBlock Text="Command" Style="{StaticResource Body}" Margin="0,0,0,5"/>
+    <TextBox x:Name="CommandBox" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="84" MaxHeight="200" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" FontFamily="{StaticResource LogFont}" FontSize="12.5" AutomationProperties.Name="Command"/>
+    <CheckBox x:Name="SplitBox" Content="Make each line its own job" Margin="0,6,0,0"/>
+
+    <Grid Margin="0,14,0,0">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="112"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/></Grid.RowDefinitions>
+      <TextBlock Text="Name" Style="{StaticResource Label}"/>
+      <TextBox x:Name="NameBox" Grid.Column="1" VerticalAlignment="Center" AutomationProperties.Name="Name" ToolTip="Leave empty to use the command itself"/>
+      <TextBlock Grid.Row="1" Text="Runs on" Style="{StaticResource Label}"/>
+      <ComboBox x:Name="DeviceBox" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectionChanged="DeviceChanged" AutomationProperties.Name="Runs on"/>
+      <TextBlock Grid.Row="2" Text="Using" Style="{StaticResource Label}"/>
+      <ComboBox x:Name="ShellBox" Grid.Row="2" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Stretch" DisplayMemberPath="Label" AutomationProperties.Name="Using"/>
+      <TextBlock Grid.Row="3" Text="In folder" Style="{StaticResource Label}"/>
+      <DockPanel Grid.Row="3" Grid.Column="1" VerticalAlignment="Center">
+        <Button x:Name="BrowseButton" DockPanel.Dock="Right" Content="Browse" Click="Browse" Margin="8,0,0,0"/>
+        <TextBox x:Name="FolderBox" AutomationProperties.Name="In folder"/>
+      </DockPanel>
+    </Grid>
+    <TextBlock x:Name="DeviceHint" Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="112,2,0,0"/>
+
+    <Expander x:Name="When" Header="When to start" Margin="0,14,0,0">
+      <StackPanel Margin="0,8,0,4">
+        <DockPanel Margin="0,0,0,10"><TextBlock Text="After job" Width="100" Style="{StaticResource Label}"/><ComboBox x:Name="AfterBox" DisplayMemberPath="Name" HorizontalAlignment="Stretch" ToolTip="If that job fails, this one is skipped" AutomationProperties.Name="After job"/></DockPanel>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+          <TextBlock Text="Not before" Width="100" Style="{StaticResource Label}"/>
+          <DatePicker x:Name="DateBox" Width="150" AutomationProperties.Name="Not before, date"/>
+          <TextBox x:Name="TimeBox" Width="84" Margin="8,0,0,0" AutomationProperties.Name="Not before, time"/><TextBlock Text="time, such as 22:30" Style="{StaticResource Unit}"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="Only when" Width="100" Style="{StaticResource Label}"/>
+          <TextBlock Text="CPU below" Style="{StaticResource Unit}" Margin="0,0,6,0"/><TextBox x:Name="CpuBox" Width="52" AutomationProperties.Name="CPU below, percent"/><TextBlock Text="%" Style="{StaticResource Unit}" Margin="6,0,14,0"/>
+          <TextBlock Text="GPU below" Style="{StaticResource Unit}" Margin="0,0,6,0"/><TextBox x:Name="GpuBox" Width="52" AutomationProperties.Name="GPU below, percent"/><TextBlock Text="%" Style="{StaticResource Unit}" Margin="6,0,0,0"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Margin="112,8,0,0">
+          <TextBlock Text="Free memory at least" Style="{StaticResource Unit}" Margin="0,0,6,0"/><TextBox x:Name="MemoryBox" Width="52" AutomationProperties.Name="Free memory at least, GB"/><TextBlock Text="GB" Style="{StaticResource Unit}"/>
+        </StackPanel>
+      </StackPanel>
+    </Expander>
+    <Expander x:Name="Trouble" Header="If something goes wrong" Margin="0,8,0,0">
+      <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
+        <TextBlock Text="Stop after" Style="{StaticResource Unit}" Margin="0,0,6,0"/><TextBox x:Name="LimitBox" Width="60" AutomationProperties.Name="Stop after, minutes"/><TextBlock Text="minutes" Style="{StaticResource Unit}"/>
+        <TextBlock Text="Try again up to" Style="{StaticResource Unit}" Margin="0,0,6,0"/><TextBox x:Name="RetryBox" Width="60" AutomationProperties.Name="Try again up to, times"/><TextBlock Text="times" Style="{StaticResource Unit}"/>
+      </StackPanel>
+    </Expander>
+
+    <TextBlock x:Name="Problem" Foreground="{DynamicResource Bad}" TextWrapping="Wrap" FontSize="13" Margin="0,12,0,0" Visibility="Collapsed"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+      <Button Content="Cancel" IsCancel="True" Margin="0,0,8,0"/>
+      <Button x:Name="SaveButton" Content="Add to queue" Click="Save" Style="{DynamicResource AccentButtonStyle}"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

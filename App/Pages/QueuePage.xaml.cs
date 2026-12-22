@@ -1,0 +1,327 @@
+using System.Collections.ObjectModel;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using TaskDeck.Core.Queue;
+using TaskDeck.Dialogs;
+
+namespace TaskDeck.Pages;
+
+public sealed class JobRow(Guid id) : Vm
+{
+    public Guid Id { get; } = id;
+    public Job Job { get; private set; } = new();
+
+    string _name = "", _device = "", _status = "", _detail = "", _time = "", _glyph = "";
+    Brush? _brush;
+    public string Name { get => _name; private set => Set(ref _name, value); }
+    public string Device { get => _device; private set => Set(ref _device, value); }
+    public string Status { get => _status; private set => Set(ref _status, value); }
+    public string Detail { get => _detail; private set => Set(ref _detail, value); }
+    public string Time { get => _time; private set => Set(ref _time, value); }
+    public string Glyph { get => _glyph; private set => Set(ref _glyph, value); }
+    public Brush? GlyphBrush { get => _brush; private set => Set(ref _brush, value); }
+
+    public void Update(Job job, string device)
+    {
+        Job = job;
+        (Name, Device) = (job.Name, device);
+        var (status, glyph, brush) = Describe(job.State);
+        (Status, Glyph, GlyphBrush) = (status, glyph, Theme.Brush(brush));
+        var usual = App.Queue.Estimate(job);
+        Detail = job.State switch
+        {
+            JobState.Queued when job.Attempt > 0 && job.RetryAt is not null => $"Attempt {job.Attempt} failed. {job.WaitingFor}",
+            JobState.Queued => job.WaitingFor,
+            JobState.Running or JobState.Paused => (job.Attempt > 1 ? $"Attempt {job.Attempt}. " : "") + (usual is { } u ? $"Usually takes {Format.Clock(u)}" : "Running for the first time"),
+            JobState.Succeeded => job.PeakMemory > 0 ? $"Used {job.CpuSeconds:0.0} s of CPU time, {Format.Bytes(job.PeakMemory)} memory at most" : "",
+            _ => job.Attempt > 1 ? $"{job.Message} Tried {job.Attempt} times." : job.Message
+        };
+        Time = job.Started is { } s && (job.IsActive || job.Finished is not null) && job.State != JobState.Queued ? Format.Clock((job.Finished ?? DateTime.Now) - s) : "";
+    }
+
+    static (string, string, string) Describe(JobState state) => state switch
+    {
+        JobState.Queued => ("Waiting", "\uE823", "Quiet"), JobState.Running => ("Running", "\uE768", "Cpu"), JobState.Paused => ("Paused", "\uE769", "Warn"),
+        JobState.Succeeded => ("Succeeded", "\uE73E", "Good"), JobState.Failed => ("Failed", "\uEA39", "Bad"), JobState.TimedOut => ("Timed out", "\uEA39", "Bad"),
+        JobState.Cancelled => ("Cancelled", "\uE711", "Quiet"), JobState.Interrupted => ("Interrupted", "\uE7BA", "Warn"), _ => ("Skipped", "\uE893", "Quiet")
+    };
+}
+
+public sealed class BlockVm(Guid id) : Vm
+{
+    public Guid Id { get; } = id;
+    string _name = "", _note = "", _tip = "";
+    bool _running;
+    double _width, _fill;
+    public string Name { get => _name; set => Set(ref _name, value); }
+    public string Note { get => _note; set => Set(ref _note, value); }
+    public string Tip { get => _tip; set => Set(ref _tip, value); }
+    public bool Running { get => _running; set => Set(ref _running, value); }
+    public double Width { get => _width; set => Set(ref _width, value); }
+    public double FillWidth { get => _fill; set => Set(ref _fill, value); }
+}
+
+public sealed class LaneVm(string id) : Vm
+{
+    public string Id { get; } = id;
+    string _name = "", _detail = "", _empty = "";
+    public string Name { get => _name; set => Set(ref _name, value); }
+    public string Detail { get => _detail; set => Set(ref _detail, value); }
+    public string Empty { get => _empty; set => Set(ref _empty, value); }
+    public ObservableCollection<BlockVm> Blocks { get; } = [];
+}
+
+public partial class QueuePage : UserControl, IPage
+{
+    readonly ObservableCollection<JobRow> _rows = [];
+    readonly ObservableCollection<LaneVm> _lanes = [];
+    readonly LogTail _log = new();
+    string _actionKey = "";
+
+    public QueuePage()
+    {
+        InitializeComponent();
+        Table.ItemsSource = _rows;
+        Lanes.ItemsSource = _lanes;
+        Table.ContextMenu = new ContextMenu();
+        Table.ContextMenuOpening += (_, e) =>
+        {
+            Table.ContextMenu.Items.Clear();
+            foreach (var (label, action) in ActionsFor(Selected())) { var item = new MenuItem { Header = label }; item.Click += (_, _) => action(); Table.ContextMenu.Items.Add(item); }
+            if (Table.ContextMenu.Items.Count == 0) e.Handled = true;
+        };
+    }
+
+    List<JobRow> Selected() => Table.SelectedItems.Cast<JobRow>().ToList();
+
+    public void Refresh()
+    {
+        var jobs = App.Queue.Jobs();
+        var devices = App.Queue.Devices();
+        var names = devices.ToDictionary(d => d.Id, d => d.Name);
+
+        // Running first, then the line in order, then finished work with the newest on top.
+        var ordered = jobs.Where(j => j.IsActive).Concat(jobs.Where(j => j.State == JobState.Queued)).Concat(jobs.Where(j => j.IsFinished).OrderByDescending(j => j.Finished)).ToList();
+        var known = _rows.ToDictionary(r => r.Id);
+        var wanted = ordered.Select(j =>
+        {
+            var row = known.GetValueOrDefault(j.Id) ?? new JobRow(j.Id);
+            row.Update(j, names.GetValueOrDefault(j.DeviceId, "Removed device"));
+            return row;
+        }).ToList();
+        _rows.Sync(wanted);
+        if (Table.SelectedItem is null && _rows.Count > 0) Table.SelectedIndex = 0;
+
+        RefreshLanes(devices, jobs);
+        PauseButton.Content = App.Queue.QueuePaused ? "Resume queue" : "Pause queue";
+        ClearButton.IsEnabled = jobs.Any(j => j.IsFinished);
+        EmptyHint.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Table.Visibility = Output.Visibility = _rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        RefreshOutput();
+    }
+
+    void RefreshLanes(List<Device> devices, List<Job> jobs)
+    {
+        var known = _lanes.ToDictionary(l => l.Id);
+        var wanted = new List<LaneVm>();
+        foreach (var d in devices)
+        {
+            var status = App.Watcher.Status(d);
+            var mine = jobs.Where(j => j.DeviceId == d.Id && !j.IsFinished).OrderBy(j => !j.IsActive).ToList();
+            var lane = known.GetValueOrDefault(d.Id) ?? new LaneVm(d.Id);
+            lane.Name = d.Name;
+            lane.Detail = !status.Online ? status.Message : d.Paused ? "Paused" : d.Slots == 1 ? "One at a time" : $"Up to {d.Slots} at once";
+            lane.Empty = mine.Count > 0 ? "" : status.Online ? "Free" : "Offline";
+
+            var blocks = lane.Blocks.ToDictionary(b => b.Id);
+            var shown = new List<BlockVm>();
+            foreach (var job in mine.Take(8))
+            {
+                var b = blocks.GetValueOrDefault(job.Id) ?? new BlockVm(job.Id);
+                b.Name = job.Name;
+                b.Running = job.IsActive;
+                b.Width = job.IsActive ? 230 : 128;
+                b.FillWidth = 0;
+                if (job.IsActive)
+                {
+                    var elapsed = DateTime.Now - job.Started!.Value;
+                    var usual = App.Queue.Estimate(job);
+                    b.Note = (job.State == JobState.Paused ? "Paused at " : "") + Format.Clock(elapsed) + (usual is { } u ? $" of about {Format.Clock(u)}" : "");
+                    if (usual is { TotalSeconds: > 0 } total) b.FillWidth = 227 * Math.Clamp(elapsed / total, 0, 1);
+                }
+                else b.Note = job.WaitingFor;
+                b.Tip = $"{job.Name}: {b.Note}";
+                shown.Add(b);
+            }
+            lane.Blocks.Sync(shown);
+            wanted.Add(lane);
+        }
+        _lanes.Sync(wanted);
+    }
+
+    // ---- output and actions for the selected job ----
+
+    void RefreshOutput()
+    {
+        var selected = Selected();
+        ShowActions(selected);
+        if (Table.SelectedItem is not JobRow row) return;
+        OutputTitle.Text = selected.Count > 1 ? $"{selected.Count} jobs selected" : row.Name;
+        OutputNote.Text = selected.Count > 1 ? "" : row.Job.Command.ReplaceLineEndings("  ");
+        OutputNote.ToolTip = row.Job.Command;
+
+        var atEnd = LogBox.VerticalOffset + LogBox.ViewportHeight >= LogBox.ExtentHeight - 4;
+        var (reset, text) = _log.Read(App.Queue.LogPath(row.Id));
+        if (reset) LogBox.Clear();
+        if (text.Length > 0)
+        {
+            LogBox.AppendText(text);
+            if (LogBox.Text.Length > 600_000) LogBox.Text = "[Earlier output is in the log file.]\n" + LogBox.Text[^300_000..];
+        }
+        if (reset || text.Length > 0 && atEnd) LogBox.ScrollToEnd();
+        LogHint.Text = LogBox.Text.Length > 0 ? "" : row.Job.State == JobState.Queued ? "Output appears here once the job starts." : row.Job.IsActive ? "No output yet." : "This job printed nothing.";
+    }
+
+    void ShowActions(List<JobRow> rows)
+    {
+        // Rebuilding buttons under the pointer would swallow clicks, so only do it when the set changes.
+        var key = string.Join(',', rows.Select(r => $"{r.Id}{r.Job.State}{r.Job.OnHold}"));
+        if (key == _actionKey) return;
+        _actionKey = key;
+        Actions.Children.Clear();
+        foreach (var (label, action) in ActionsFor(rows).Take(5))
+        {
+            var b = new Button { Content = label, Margin = new Thickness(6, 0, 0, 0), Padding = new Thickness(10, 5, 10, 5), FontSize = 12 };
+            b.Click += (_, _) => action();
+            Actions.Children.Add(b);
+        }
+    }
+
+    List<(string, Action)> ActionsFor(List<JobRow> rows)
+    {
+        var list = new List<(string, Action)>();
+        if (rows.Count == 0) return list;
+        var ids = rows.Select(r => r.Id).ToList();
+        var jobs = rows.Select(r => r.Job).ToList();
+        void Each(Action<Guid> action) { foreach (var id in ids) action(id); }
+
+        if (jobs.All(j => j.IsActive))
+        {
+            if (jobs.Count == 1)
+            {
+                var pause = jobs[0].State == JobState.Running;
+                list.Add((pause ? "Pause" : "Resume", async () =>
+                {
+                    if (!await Task.Run(() => App.Queue.SetJobPaused(ids[0], pause))) App.Tell($"{rows[0].Device} can't pause this job.");
+                }));
+            }
+            list.Add(("Stop", () => Each(App.Queue.Cancel)));
+        }
+        else if (jobs.All(j => j.State == JobState.Queued))
+        {
+            if (jobs.Count == 1)
+            {
+                list.Add(("Edit", () => Edit(jobs[0])));
+                list.Add(("Move up", () => App.Queue.Move(ids[0], -1)));
+                list.Add(("Move down", () => App.Queue.Move(ids[0], 1)));
+            }
+            var hold = !jobs.All(j => j.OnHold);
+            list.Add((hold ? "Hold" : "Release", () => Each(id => App.Queue.SetHold(id, hold))));
+            list.Add(("Start now", () => Each(id => { if (App.Queue.StartNow(id) is { } problem) App.Tell(problem); })));
+            if (jobs.Count == 1)
+            {
+                list.Add(("Move to the front", () => App.Queue.Move(ids[0], -1, true)));
+                list.Add(("Move to the end", () => App.Queue.Move(ids[0], 1, true)));
+                list.Add(("Duplicate", () => Duplicate(jobs[0])));
+            }
+            list.Add(("Remove", () => App.Queue.Remove(ids)));
+        }
+        else if (jobs.All(j => j.IsFinished))
+        {
+            list.Add(("Run again", () => Each(App.Queue.RunAgain)));
+            if (jobs.Count == 1) list.Add(("Duplicate and edit", () => Duplicate(jobs[0])));
+            list.Add(("Remove", () => App.Queue.Remove(ids)));
+            if (jobs.Count == 1) list.Add(("Show log file", () => ShowLogFile(ids[0])));
+        }
+        return list;
+    }
+
+    static void ShowLogFile(Guid id)
+    {
+        var path = App.Queue.LogPath(id);
+        if (File.Exists(path)) System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{path}\"");
+        else App.Tell("This job has no log file because it printed nothing.");
+    }
+
+    void SelectionMoved(object sender, SelectionChangedEventArgs e) => RefreshOutput();
+    void BlockClicked(object sender, RoutedEventArgs e)
+    {
+        var id = ((BlockVm)((Button)sender).DataContext).Id;
+        if (_rows.FirstOrDefault(r => r.Id == id) is { } row) { Table.SelectedItem = row; Table.ScrollIntoView(row); }
+    }
+
+    void AddJob(object sender, RoutedEventArgs e) => new JobDialog(null, false) { Owner = Window.GetWindow(this) }.ShowDialog();
+    void Duplicate(Job job) => new JobDialog(job, true) { Owner = Window.GetWindow(this) }.ShowDialog();
+    void Edit(Job job) => new JobDialog(job, false) { Owner = Window.GetWindow(this) }.ShowDialog();
+    void EditClicked(object sender, MouseButtonEventArgs e) { if (e.OriginalSource is FrameworkElement { DataContext: JobRow { Job.State: JobState.Queued } row }) Edit(row.Job); }
+    void ClearFinished(object sender, RoutedEventArgs e) => App.Queue.ClearFinished();
+    void TogglePause(object sender, RoutedEventArgs e) => App.Queue.SetQueuePaused(!App.Queue.QueuePaused);
+
+    void TableKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Delete) return;
+        e.Handled = true;
+        App.Queue.Remove(Selected().Where(r => !r.Job.IsActive).Select(r => r.Id)); // a running job is never stopped by a stray key press
+    }
+}
+
+/// <summary>Follows a log file as it grows.</summary>
+public sealed partial class LogTail
+{
+    const int Window = 256 * 1024;
+    string _path = "";
+    long _position;
+    Decoder _decoder = Encoding.UTF8.GetDecoder();
+
+    public (bool Reset, string Text) Read(string path)
+    {
+        var reset = path != _path;
+        try
+        {
+            if (!File.Exists(path))
+            {
+                reset |= _position > 0;
+                (_path, _position) = (path, 0);
+                return (reset, "");
+            }
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            reset |= file.Length < _position;
+            var skipped = false;
+            if (reset)
+            {
+                (_path, _decoder) = (path, Encoding.UTF8.GetDecoder());
+                _position = Math.Max(0, file.Length - Window);
+                skipped = _position > 0;
+            }
+            if (file.Length == _position) return (reset, "");
+            file.Position = _position;
+            var bytes = new byte[Math.Min(file.Length - _position, Window)];
+            var got = file.ReadAtLeast(bytes, bytes.Length, false);
+            _position += got;
+            var chars = new char[got + 4];
+            var text = new string(chars, 0, _decoder.GetChars(bytes, 0, got, chars, 0));
+            if (skipped) text = "[Earlier output is in the log file.]\n" + text[(text.IndexOf('\n') + 1)..];
+            return (reset, Clean(text));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return (false, ""); } // try again next time
+    }
+
+    /// <summary>Drops colour codes and turns progress-bar rewrites into separate lines.</summary>
+    static string Clean(string text) => LoneReturn().Replace(Ansi().Replace(text, ""), "\n");
+    [GeneratedRegex(@"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])")] private static partial Regex Ansi();
+    [GeneratedRegex(@"\r+(?!\n)")] private static partial Regex LoneReturn();
+}

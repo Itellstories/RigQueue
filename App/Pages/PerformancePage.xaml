@@ -1,0 +1,65 @@
+<UserControl x:Class="TaskDeck.Pages.PerformancePage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:c="clr-namespace:TaskDeck.Controls">
+  <DockPanel>
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <CheckBox x:Name="CoresBox" Content="Show each thread" VerticalAlignment="Center" Margin="0,0,16,0" Click="Changed"/>
+        <ComboBox x:Name="SpanBox" Width="130" SelectionChanged="Changed" AutomationProperties.Name="Time range"/>
+      </StackPanel>
+      <TextBlock Text="Performance" Style="{StaticResource Title}"/>
+    </DockPanel>
+    <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="226"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <ListBox x:Name="Items" Background="Transparent" BorderThickness="0" Margin="0,0,14,0" SelectionChanged="Changed" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Resources">
+        <ListBox.ItemContainerStyle>
+          <Style TargetType="ListBoxItem">
+            <Setter Property="AutomationProperties.Name" Value="{Binding Title}"/>
+            <Setter Property="Template"><Setter.Value>
+              <ControlTemplate TargetType="ListBoxItem">
+                <Border x:Name="Back" CornerRadius="5" Padding="8" Margin="0,1" Background="Transparent"><ContentPresenter/></Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Back" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+                  <Trigger Property="IsSelected" Value="True"><Setter TargetName="Back" Property="Background" Value="{DynamicResource Selected}"/></Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Setter.Value></Setter>
+          </Style>
+        </ListBox.ItemContainerStyle>
+        <ListBox.ItemTemplate><DataTemplate>
+          <DockPanel>
+            <ContentPresenter Content="{Binding Spark}" Width="64" Height="38"/>
+            <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+              <TextBlock Text="{Binding Title}" Style="{StaticResource Body}" TextTrimming="CharacterEllipsis"/>
+              <TextBlock Text="{Binding Summary}" Style="{StaticResource Dim}" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+          </DockPanel>
+        </DataTemplate></ListBox.ItemTemplate>
+      </ListBox>
+
+      <Grid Grid.Column="1">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,8">
+          <TextBlock x:Name="Hardware" DockPanel.Dock="Right" Style="{StaticResource Body}" VerticalAlignment="Bottom"/>
+          <TextBlock x:Name="Heading" Style="{StaticResource Heading}" FontSize="17"/>
+        </DockPanel>
+        <Grid Grid.Row="1">
+          <Grid.RowDefinitions><RowDefinition/><RowDefinition x:Name="SecondRow" Height="0"/></Grid.RowDefinitions>
+          <c:LineChart x:Name="Main" AutomationProperties.Name="Usage graph"/>
+          <UniformGrid x:Name="Cores"/>
+          <DockPanel x:Name="SecondPanel" Grid.Row="1" Margin="0,10,0,0">
+            <TextBlock x:Name="SecondTitle" DockPanel.Dock="Top" Style="{StaticResource Dim}" Margin="0,0,0,5"/>
+            <c:LineChart x:Name="Second" AutomationProperties.Name="Second graph"/>
+          </DockPanel>
+        </Grid>
+        <ItemsControl x:Name="Facts" Grid.Row="2" Margin="0,14,0,0" Focusable="False">
+          <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate><DataTemplate>
+            <StackPanel Margin="0,0,12,12">
+              <TextBlock Text="{Binding Key}" Style="{StaticResource Dim}"/>
+              <TextBlock Text="{Binding Value}" Style="{StaticResource Body}" FontSize="16" TextTrimming="CharacterEllipsis" ToolTip="{Binding Value}"/>
+            </StackPanel>
+          </DataTemplate></ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </Grid>
+    </Grid>
+  </DockPanel>
+</UserControl>
