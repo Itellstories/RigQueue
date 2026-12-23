@@ -58,7 +58,7 @@ public static class CommandLine
             if (args.Count == 0 || args[0] is "help" or "--help" or "-h" or "/?") { await output.WriteLineAsync(Help); return 0; }
             var verb = args[0].ToLowerInvariant();
             args.RemoveAt(0);
-            if (verb == "mcp") { Finish(args, 0); await new McpServer(data, from, input, output).Run(); return 0; }
+            if (verb == "mcp") { Finish(args, 0); Preload.Everything(System.Reflection.Assembly.GetEntryAssembly()!); await new McpServer(data, from, input, output).Run(); return 0; }
 
             var json = args.Remove("--json");
             Task<JsonObject> Ask(string op, JsonObject values, TimeSpan wait = default) => Waiting.Ask(data, from ?? "Command line", op, values, wait);

@@ -6,7 +6,7 @@
     <AssemblyName>deck</AssemblyName>
     <AssemblyTitle>Task Deck command line and MCP server</AssemblyTitle>
     <Product>Task Deck</Product>
-    <Version>1.3.0</Version>
+    <Version>1.3.1</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PlatformTarget>x64</PlatformTarget>

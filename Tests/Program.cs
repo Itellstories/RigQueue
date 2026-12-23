@@ -516,6 +516,13 @@ Test("command line: add, list, wait, exit code", () =>
     Check(Deck(dir, "add", "npm", "test").Err.Contains("in quotes"), "unquoted command"); Check(Deck(dir, "add", "x", "--nmae", "y").Err.Contains("--nmae"), "misspelled option"); Same(0, Deck(dir, "devices").Code, "devices");
     Same(1, e.Jobs().Count, "jobs");
 });
+Test("everything the MCP server needs is read at the start", () =>
+{
+    Check(Preload.Everything(typeof(McpServer).Assembly) > 10, "parts"); var late = new List<string>();
+    var loaded = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetName().Name).ToHashSet();
+    foreach (var name in typeof(McpServer).Assembly.GetReferencedAssemblies()) if (!loaded.Contains(name.Name)) late.Add(name.Name!);
+    Same("", string.Join(' ', late), "not read yet");
+});
 Test("MCP: a whole conversation", () =>
 {
     var (e, server, dir) = Served(); using var _ = e; using var __ = server;

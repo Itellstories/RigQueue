@@ -168,7 +168,11 @@ public sealed class McpServer(string dataDir, string? name, TextReader input, Te
             text = DeckLink.Text(result, true);
         }
         catch (DeckException e) { (text, failed) = (e.Message, true); }
-        catch (Exception e) { (text, failed) = ("Something went wrong: " + e.Message, true); }
+        catch (Exception e) when (e is FileNotFoundException or FileLoadException or BadImageFormatException or TypeInitializationException)
+        {
+            (text, failed) = ("Task Deck was updated while this app was open. Restart this app, or reconnect its task-deck server.", true);
+        }
+        catch (Exception e) { (text, failed) = ($"Something went wrong: {(e.Message.Length > 0 ? e.Message : e.GetType().Name)}", true); }
         await Reply(id, new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text }), ["isError"] = failed });
     }
 
