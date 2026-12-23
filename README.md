@@ -8,8 +8,13 @@ A Windows desktop app that shows what Task Manager shows, and runs a queue of co
 - Runs jobs in order, with as many side by side on each device as you allow.
 - Starts a job after another one succeeds, at a set time, or only when CPU, GPU or free memory allow it. A waiting job doesn't block the ones behind it.
 - Pauses, stops, retries and reorders jobs, and sets time limits. Stopping a job ends everything it started.
-- Shows live output, exit codes, CPU time, peak memory and how long a job usually takes.
-- Keeps the PC awake while jobs run. Closing the app stops running jobs; the rest of the queue is saved.
+- Runs jobs side by side when they say what they use and use different things, such as `gpu` and `emulator`. Jobs that share something never overlap.
+- Sorts jobs into groups, usually one per project, that can be paused as a whole.
+- Repeats jobs every so many minutes, or at a set time on the days you choose.
+- Stops a job that uses more memory or time than you allow.
+- Shows live output, exit codes, a graph of CPU and memory for each job, and when waiting jobs should start, going by earlier runs.
+- Keeps going when you close the window, and tells you when a job fails or the queue is finished. Quitting from the icon by the clock stops running jobs; the rest of the queue is saved.
+- Keeps the PC awake while jobs run.
 
 **Devices**
 
@@ -53,20 +58,35 @@ From a terminal or a script:
 ```
 deck add "npm test" --name "Unit tests" --at 22:30
 deck add "npm run e2e" --after 1a2b3c4d --cpu-below 50
+deck add "backup.cmd" --repeat "daily 02:30"
+deck add "npm run render" --group Website --uses gpu --max-memory 4
+deck pause-group Website
 deck list
 deck wait 1a2b3c4d
 ```
 
 `deck help` lists everything. `deck wait` ends with the job's own exit code.
 
-What keeps this in check:
+### Side by side, or one at a time
+
+- A job that doesn't say what it uses runs by itself, unless you raise *Jobs at once* for its device on the Devices page.
+- Jobs that do say can run beside each other, at most four on one device, as long as none of them uses the same thing.
+- Jobs that share something run in the order of the list.
+- The words are up to you, but only equal words count. `gpu` and `graphics card` are two different things to Task Deck.
+
+### Repeating jobs
+
+Use `every 30m`, `every 6h`, `daily 02:30`, `weekdays 09:00` or `mon,thu 18:00`. Task Deck has to be running and the PC awake at that time. If they weren't, the job runs once when they are back. The last ten runs stay in the list. Removing or cancelling the waiting run ends the series.
+
+### What keeps this in check
+
 - Jobs run without a second question, because the AI app normally asks before it adds them. If you have told that app never to ask, nothing asks: anything it adds runs.
 - To check every job in Task Deck first, turn on *Ask me in Task Deck before a job they add runs* on the AI apps page. Apps can then only change their own jobs.
 - Connected apps can see all jobs and their output.
 - Only programs running under your Windows account on this PC can connect. Nothing listens on the network, so the web and phone versions of ChatGPT and Claude can't reach it.
 - One switch on the AI apps page turns all of it off.
 
-Task Deck has to be open for any of this to work.
+Task Deck has to be running for any of this to work. The icon by the clock is enough.
 
 ## Build it yourself
 
@@ -77,7 +97,7 @@ dotnet run --project App
 dotnet run --project Tests
 ```
 
-Some tests run commands through Git Bash to stand in for a Linux computer, so they need Git for Windows.
+`dotnet run --project Tests -- 1/4` runs the first of four parts, so that you can run them at the same time. Some tests run commands through Git Bash to stand in for a Linux computer, so they need Git for Windows.
 
 The queue and job output are kept in `%LOCALAPPDATA%\TaskDeck`. Commands are saved there as plain text, so don't put passwords in them. Options: `--data <folder>`, `--theme light|dark`, `--page <name>`.
 

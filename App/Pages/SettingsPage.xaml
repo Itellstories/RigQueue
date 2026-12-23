@@ -1,0 +1,23 @@
+<UserControl x:Class="TaskDeck.Pages.SettingsPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <DockPanel>
+    <TextBlock DockPanel.Dock="Top" Text="Settings" Style="{StaticResource Title}" Margin="0,0,0,16"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+      <StackPanel Margin="0,0,8,0">
+        <TextBlock Text="When you close the window" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
+        <CheckBox x:Name="Keep" Content="Keep running jobs" Checked="Changed" Unchecked="Changed"/>
+        <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,0"
+                   Text="Task Deck stays by the clock. Click its icon to open it again, or right-click it to quit. With this off, closing the window quits Task Deck and stops running jobs."/>
+
+        <TextBlock Text="Notifications" Style="{StaticResource Heading}" Margin="0,26,0,8"/>
+        <CheckBox x:Name="Failed" Content="Tell me when a job fails" Checked="Changed" Unchecked="Changed"/>
+        <CheckBox x:Name="Done" Content="Tell me when the queue finishes" Checked="Changed" Unchecked="Changed"/>
+        <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,0"
+                   Text="Only while you're using something else. A repeating job that goes well doesn't count as the queue finishing."/>
+
+        <TextBlock Text="Quit" Style="{StaticResource Heading}" Margin="0,26,0,8"/>
+        <Button Content="Quit Task Deck" Click="Quit"/>
+        <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,6,0,0" Text="Stops running jobs. Waiting jobs are kept for next time."/>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</UserControl>

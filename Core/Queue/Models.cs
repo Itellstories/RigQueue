@@ -25,6 +25,16 @@ public sealed class Job
     /// <summary>Never starts until someone approves it in the window.</summary>
     public bool NeedsApproval { get; set; }
 
+    /// <summary>The project it belongs to; empty for none. A group can be paused as a whole.</summary>
+    public string Group { get; set; } = "";
+    /// <summary>Things it needs to itself, such as "emulator". Jobs that use the same thing never overlap. Replace the array, don't change it.</summary>
+    public string[] Uses { get; set; } = [];
+
+    /// <summary>A <see cref="RepeatRule"/> as text; empty for a job that runs once.</summary>
+    public string Repeat { get; set; } = "";
+    /// <summary>Shared by all runs of one repeating job.</summary>
+    public Guid? Series { get; set; }
+
     // when it may start
     public bool OnHold { get; set; }
     public Guid? AfterJobId { get; set; }
@@ -35,6 +45,7 @@ public sealed class Job
 
     // what to do when it misbehaves
     public double? TimeoutMinutes { get; set; }
+    public double? MaxMemoryGb { get; set; }
     public int Retries { get; set; }
 
     // what happened
@@ -53,6 +64,14 @@ public sealed class Job
     [JsonIgnore] public bool IsFinished => !IsActive && State != JobState.Queued;
     /// <summary>Why a queued job has not started yet. Filled in by the scheduler.</summary>
     [JsonIgnore] public string WaitingFor { get; set; } = "";
+
+    /// <summary>Whether the command itself runs on another device, where this PC can't measure it.</summary>
+    public bool RunsElsewhere(Device device) => device.Kind == DeviceKind.Ssh || device.Kind == DeviceKind.Android && Shell == ShellKind.Device;
+
+    /// <summary>Settings that can't work together, in words; null when it's fine.</summary>
+    public string? Conflict(Device device) =>
+        MaxMemoryGb is not null && RunsElsewhere(device) ? $"A memory limit only works for commands that run on this PC, not on {device.Name}."
+        : Repeat.Length > 0 && AfterJobId is not null ? "A repeating job can't also wait for another job. Choose one of them." : null;
 
     public Job Clone() => (Job)MemberwiseClone();
 }
@@ -104,8 +123,21 @@ public sealed class OutsideApp
     public OutsideApp Clone() => (OutsideApp)MemberwiseClone();
 }
 
+public sealed class Preferences
+{
+    /// <summary>Closing the window leaves the queue running behind the icon by the clock.</summary>
+    public bool KeepRunning { get; set; } = true;
+    public bool ToldAboutIcon { get; set; }
+    public bool NotifyFailed { get; set; } = true;
+    public bool NotifyDone { get; set; } = true;
+
+    public Preferences Clone() => (Preferences)MemberwiseClone();
+}
+
 public sealed class DeckState
 {
+    public Preferences Preferences { get; set; } = new();
+    public List<string> PausedGroups { get; set; } = [];
     public bool OutsideAccess { get; set; } = true;
     /// <summary>Jobs added by programs wait for approval in the window. Off, because the app that adds them has usually asked already.</summary>
     public bool ApproveFirst { get; set; }

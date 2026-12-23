@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using TaskDeck.Controls;
 using TaskDeck.Core.Queue;
 using TaskDeck.Dialogs;
 
@@ -14,28 +15,29 @@ public sealed class JobRow(Guid id) : Vm
     public Guid Id { get; } = id;
     public Job Job { get; private set; } = new();
 
-    string _name = "", _device = "", _status = "", _detail = "", _time = "", _glyph = "", _addedBy = "";
+    string _name = "", _device = "", _status = "", _detail = "", _time = "", _glyph = "", _addedBy = "", _group = "";
     Brush? _brush;
     public string Name { get => _name; private set => Set(ref _name, value); }
     public string Device { get => _device; private set => Set(ref _device, value); }
     public string AddedBy { get => _addedBy; private set => Set(ref _addedBy, value); }
+    public string Group { get => _group; private set => Set(ref _group, value); }
     public string Status { get => _status; private set => Set(ref _status, value); }
     public string Detail { get => _detail; private set => Set(ref _detail, value); }
     public string Time { get => _time; private set => Set(ref _time, value); }
     public string Glyph { get => _glyph; private set => Set(ref _glyph, value); }
     public Brush? GlyphBrush { get => _brush; private set => Set(ref _brush, value); }
 
-    public void Update(Job job, string device)
+    public void Update(Job job, string device, DateTime? start)
     {
         Job = job;
-        (Name, Device, AddedBy) = (job.Name, device, job.AddedBy.Length > 0 ? job.AddedBy : "You");
+        (Name, Device, Group, AddedBy) = (job.Name, device, job.Group, job.AddedBy.Length > 0 ? job.AddedBy : "You");
         var (status, glyph, brush) = job is { State: JobState.Queued, NeedsApproval: true } ? ("Needs approval", "\uE7BA", "Warn") : Describe(job.State);
         (Status, Glyph, GlyphBrush) = (status, glyph, Theme.Brush(brush));
         var usual = App.Queue.Estimate(job);
         Detail = job.State switch
         {
             JobState.Queued when job.Attempt > 0 && job.RetryAt is not null => $"Attempt {job.Attempt} failed. {job.WaitingFor}",
-            JobState.Queued => job.WaitingFor,
+            JobState.Queued => Waiting(job, start) + (RepeatRule.Parse(job.Repeat) is { } rule ? $". Repeats {rule.Describe()}" : ""),
             JobState.Running or JobState.Paused => (job.Attempt > 1 ? $"Attempt {job.Attempt}. " : "") + (usual is { } u ? $"Usually takes {Format.Clock(u)}" : "Running for the first time"),
             JobState.Succeeded => job.PeakMemory > 0 ? $"Used {job.CpuSeconds:0.0} s of CPU time, {Format.Bytes(job.PeakMemory)} memory at most" : "",
             _ => job.Attempt > 1 ? $"{job.Message} Tried {job.Attempt} times." : job.Message
@@ -43,12 +45,35 @@ public sealed class JobRow(Guid id) : Vm
         Time = job.Started is { } s && (job.IsActive || job.Finished is not null) && job.State != JobState.Queued ? Format.Clock((job.Finished ?? DateTime.Now) - s) : "";
     }
 
+    /// <summary>What it waits for and, when that can be worked out, about when it will start.</summary>
+    public static string Waiting(Job job, DateTime? start) =>
+        start is { } at && at > DateTime.Now.AddSeconds(30) && !job.WaitingFor.StartsWith("Starts ") ? $"{job.WaitingFor}. Starts around {(at.Date == DateTime.Today ? $"{at:t}" : $"{at:ddd HH:mm}")}" : job.WaitingFor;
+
     static (string, string, string) Describe(JobState state) => state switch
     {
         JobState.Queued => ("Waiting", "\uE823", "Quiet"), JobState.Running => ("Running", "\uE768", "Cpu"), JobState.Paused => ("Paused", "\uE769", "Warn"),
         JobState.Succeeded => ("Succeeded", "\uE73E", "Good"), JobState.Failed => ("Failed", "\uEA39", "Bad"), JobState.TimedOut => ("Timed out", "\uEA39", "Bad"),
         JobState.Cancelled => ("Cancelled", "\uE711", "Quiet"), JobState.Interrupted => ("Interrupted", "\uE7BA", "Warn"), _ => ("Skipped", "\uE893", "Quiet")
     };
+}
+
+public sealed class GroupVm(string name) : Vm
+{
+    public string Name { get; } = name;
+    bool _paused;
+    string _count = "", _glyph = "", _tip = "";
+    public string Count { get => _count; private set => Set(ref _count, value); }
+    public string Glyph { get => _glyph; private set => Set(ref _glyph, value); }
+    public string Tip { get => _tip; private set => Set(ref _tip, value); }
+    public bool Paused => _paused;
+
+    public void Update(bool paused, int running, int waiting)
+    {
+        _paused = paused;
+        Glyph = paused ? "\uE768" : "\uE769";
+        Tip = paused ? $"Resume {Name}" : $"Pause {Name}. Running jobs keep going.";
+        Count = (paused ? "paused, " : "") + (running > 0 ? $"{running} running, " : "") + $"{waiting} waiting";
+    }
 }
 
 public sealed class BlockVm(Guid id) : Vm
@@ -79,7 +104,10 @@ public partial class QueuePage : UserControl, IPage
 {
     readonly ObservableCollection<JobRow> _rows = [];
     readonly ObservableCollection<LaneVm> _lanes = [];
+    readonly ObservableCollection<GroupVm> _groups = [];
     LogTail _log = new();
+    bool _showUsage;
+    (Guid Id, DateTime? Finished, List<UsagePoint> Points)? _usage;
     string _actionKey = "";
 
     public QueuePage()
@@ -87,6 +115,7 @@ public partial class QueuePage : UserControl, IPage
         InitializeComponent();
         Table.ItemsSource = _rows;
         Lanes.ItemsSource = _lanes;
+        Groups.ItemsSource = _groups;
         Table.ContextMenu = new ContextMenu();
         Table.ContextMenuOpening += (_, e) =>
         {
@@ -102,6 +131,7 @@ public partial class QueuePage : UserControl, IPage
     {
         var jobs = App.Queue.Jobs();
         var devices = App.Queue.Devices();
+        var starts = App.Queue.StartTimes();
         var names = devices.ToDictionary(d => d.Id, d => d.Name);
 
         // Running first, then the line in order, then finished work with the newest on top.
@@ -110,7 +140,7 @@ public partial class QueuePage : UserControl, IPage
         var wanted = ordered.Select(j =>
         {
             var row = known.GetValueOrDefault(j.Id) ?? new JobRow(j.Id);
-            row.Update(j, names.GetValueOrDefault(j.DeviceId, "Removed device"));
+            row.Update(j, names.GetValueOrDefault(j.DeviceId, "Removed device"), starts.TryGetValue(j.Id, out var at) ? at : null);
             return row;
         }).ToList();
         _rows.Sync(wanted);
@@ -121,7 +151,8 @@ public partial class QueuePage : UserControl, IPage
         var from = pending.Select(j => j.AddedBy).Distinct().ToList();
         ApprovalText.Text = pending.Count == 0 ? "" : $"{(pending.Count == 1 ? "1 job" : $"{pending.Count} jobs")} from {(from.Count == 1 ? from[0] : $"{from.Count} apps")} won't run until you approve {(pending.Count == 1 ? "it" : "them")}.";
 
-        RefreshLanes(devices, jobs);
+        RefreshGroups(jobs);
+        RefreshLanes(devices, jobs, starts);
         PauseButton.Content = App.Queue.QueuePaused ? "Resume queue" : "Pause queue";
         ClearButton.IsEnabled = jobs.Any(j => j.IsFinished);
         EmptyHint.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -129,7 +160,29 @@ public partial class QueuePage : UserControl, IPage
         RefreshOutput();
     }
 
-    void RefreshLanes(List<Device> devices, List<Job> jobs)
+    void RefreshGroups(List<Job> jobs)
+    {
+        var known = _groups.ToDictionary(g => g.Name, StringComparer.OrdinalIgnoreCase);
+        var paused = App.Queue.PausedGroups();
+        // A paused group stays visible without jobs; otherwise the next one added to it would wait for no visible reason.
+        _groups.Sync(jobs.Where(j => !j.IsFinished && j.Group.Length > 0).Select(j => j.Group).Concat(paused).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase).Select(name =>
+        {
+            var g = known.GetValueOrDefault(name) ?? new GroupVm(name);
+            var mine = jobs.Where(j => j.Group.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
+            g.Update(paused.Contains(name, StringComparer.OrdinalIgnoreCase), mine.Count(j => j.IsActive), mine.Count(j => j.State == JobState.Queued));
+            return g;
+        }).ToList());
+        Groups.Visibility = _groups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        GroupColumn.Visibility = jobs.Any(j => j.Group.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void ToggleGroup(object sender, RoutedEventArgs e)
+    {
+        var g = (GroupVm)((Button)sender).DataContext;
+        App.Queue.SetGroupPaused(g.Name, !g.Paused);
+    }
+
+    void RefreshLanes(List<Device> devices, List<Job> jobs, Dictionary<Guid, DateTime> starts)
     {
         var known = _lanes.ToDictionary(l => l.Id);
         var wanted = new List<LaneVm>();
@@ -139,7 +192,7 @@ public partial class QueuePage : UserControl, IPage
             var mine = jobs.Where(j => j.DeviceId == d.Id && !j.IsFinished).OrderBy(j => !j.IsActive).ToList();
             var lane = known.GetValueOrDefault(d.Id) ?? new LaneVm(d.Id);
             lane.Name = d.Name;
-            lane.Detail = !status.Online ? status.Message : d.Paused ? "Paused" : d.Slots == 1 ? "One at a time" : $"Up to {d.Slots} at once";
+            lane.Detail = !status.Online ? status.Message : d.Paused ? "Paused" : mine.Count(j => j.IsActive) is var active && active > d.Slots ? $"{active} side by side" : d.Slots == 1 ? "One at a time" : $"Up to {d.Slots} at once";
             lane.Empty = mine.Count > 0 ? "" : status.Online ? "Free" : "Offline";
 
             var blocks = lane.Blocks.ToDictionary(b => b.Id);
@@ -158,8 +211,8 @@ public partial class QueuePage : UserControl, IPage
                     b.Note = (job.State == JobState.Paused ? "Paused at " : "") + Format.Clock(elapsed) + (usual is { } u ? $" of about {Format.Clock(u)}" : "");
                     if (usual is { TotalSeconds: > 0 } total) b.FillWidth = 227 * Math.Clamp(elapsed / total, 0, 1);
                 }
-                else b.Note = job.WaitingFor;
-                b.Tip = $"{job.Name}: {b.Note}";
+                else b.Note = starts.TryGetValue(job.Id, out var at) && at > DateTime.Now.AddSeconds(30) ? $"Around {(at.Date == DateTime.Today ? $"{at:t}" : $"{at:ddd HH:mm}")}" : job.WaitingFor;
+                b.Tip = $"{job.Name}: {(job.IsActive ? b.Note : JobRow.Waiting(job, starts.TryGetValue(job.Id, out var start) ? start : null))}";
                 shown.Add(b);
             }
             lane.Blocks.Sync(shown);
@@ -179,6 +232,7 @@ public partial class QueuePage : UserControl, IPage
         OutputNote.Text = selected.Count > 1 ? "" : row.Job.Command.ReplaceLineEndings("  ");
         OutputNote.ToolTip = row.Job.Command;
 
+        ShowUsage(selected.Count == 1 ? row.Job : null);
         var asking = selected.All(r => r.Job is { State: JobState.Queued, NeedsApproval: true });
         LogBox.TextWrapping = asking ? TextWrapping.Wrap : TextWrapping.NoWrap; // so that nothing hides past the right edge
         if (asking)
@@ -203,6 +257,35 @@ public partial class QueuePage : UserControl, IPage
         LogHint.Text = LogBox.Text.Length > 0 ? "" : row.Job.State == JobState.Queued ? "Output appears here once the job starts." : row.Job.IsActive ? "No output yet." : "This job printed nothing.";
     }
 
+    void SwitchView(object sender, RoutedEventArgs e)
+    {
+        _showUsage = !_showUsage;
+        RefreshOutput();
+    }
+
+    void ShowUsage(Job? job)
+    {
+        // A finished run doesn't change any more, so read its file only once.
+        if (job is null || job.Started is null || job.State == JobState.Queued) _usage = null;
+        else if (job.IsActive || _usage is not { } known || known.Id != job.Id || known.Finished != job.Finished) _usage = (job.Id, job.Finished, App.Queue.Usage(job.Id));
+        var points = _usage?.Points ?? [];
+        ViewButton.Visibility = points.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        ViewButton.Content = _showUsage ? "Show output" : "Show usage";
+        var show = _showUsage && points.Count > 1;
+        UsageView.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        LogView.Visibility = LogHint.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        if (!show) return;
+
+        var times = points.Select(p => p.Time).ToList();
+        var span = times[^1] - times[0];
+        CpuChart.Ends = MemoryChart.Ends = ($"{times[0]:T}", job!.IsActive ? "Now" : $"{times[^1]:T}");
+        double busiest = points.Max(p => p.Cpu), most = points.Max(p => p.Memory);
+        CpuNote.Text = $"CPU, {Format.Percent(points.Average(p => p.Cpu))} on average, {Format.Percent(busiest)} at most";
+        MemoryNote.Text = $"Memory, {Format.Bytes(most)} at most";
+        CpuChart.Show(times, span, [new ChartSeries("CPU", "Cpu", points.Select(p => p.Cpu).ToList())], new double[] { 5, 10, 25, 50, 100 }.First(m => busiest <= m), Format.Percent);
+        MemoryChart.Show(times, span, [new ChartSeries("Memory", "Memory", points.Select(p => p.Memory).ToList())], null, Format.Bytes);
+    }
+
     static string Request(JobRow row)
     {
         var j = row.Job;
@@ -217,9 +300,18 @@ public partial class QueuePage : UserControl, IPage
         if (j.MaxGpu is { } gpu) when.Add($"when GPU use is below {gpu:0.#}%");
         if (j.MinFreeMemoryGb is { } memory) when.Add($"when {memory:0.#} GB memory is free");
         text.Append($"\nStarts: {(when.Count > 0 ? string.Join(", ", when) : "as soon as it's approved and it's next in line")}");
+        if (RepeatRule.Parse(j.Repeat) is { } rule) text.Append($"\nRepeats: {rule.Describe()}, without asking again");
+        if (j.MaxMemoryGb is { } most) text.Append($"\nMemory limit: {most:0.##} GB");
         if (j.TimeoutMinutes is { } limit) text.Append($"\nTime limit: {limit:0.##} minutes");
         if (j.Retries > 0) text.Append($"\nIf it fails: tries again up to {j.Retries} times");
         return text.ToString();
+    }
+
+    public void Select(Guid id)
+    {
+        if (_rows.FirstOrDefault(r => r.Id == id) is not { } row) return;
+        Table.SelectedItem = row;
+        Table.ScrollIntoView(row);
     }
 
     void Review(object sender, RoutedEventArgs e)
@@ -310,8 +402,7 @@ public partial class QueuePage : UserControl, IPage
     void SelectionMoved(object sender, SelectionChangedEventArgs e) => RefreshOutput();
     void BlockClicked(object sender, RoutedEventArgs e)
     {
-        var id = ((BlockVm)((Button)sender).DataContext).Id;
-        if (_rows.FirstOrDefault(r => r.Id == id) is { } row) { Table.SelectedItem = row; Table.ScrollIntoView(row); }
+        Select(((BlockVm)((Button)sender).DataContext).Id);
     }
 
     void AddJob(object sender, RoutedEventArgs e) => new JobDialog(null, false) { Owner = Window.GetWindow(this) }.ShowDialog();

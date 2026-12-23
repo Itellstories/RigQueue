@@ -22,6 +22,9 @@ public sealed class LineChart : FrameworkElement
     Func<double, string> _format = v => $"{v:0}";
     double? _hover;
 
+    /// <summary>What to write at both ends of the time axis, when it doesn't end now.</summary>
+    public (string From, string To)? Ends { get; set; }
+
     /// <summary>Small graphs have no labels, axis or hover.</summary>
     public bool Compact { get; set; }
 
@@ -118,8 +121,8 @@ public sealed class LineChart : FrameworkElement
             dc.DrawLine(grid, new Point(0, y), new Point(w, y));
         }
         dc.DrawText(Text(_format(max), 11, "InkDim"), new Point(8, 5));
-        dc.DrawText(Text(_span.TotalMinutes > 1 ? $"{_span.TotalMinutes:0} minutes ago" : "1 minute ago", 11, "InkDim"), new Point(8, h - 18));
-        var now = Text("Now", 11, "InkDim");
+        dc.DrawText(Text(Ends?.From ?? (_span.TotalMinutes > 1 ? $"{_span.TotalMinutes:0} minutes ago" : "1 minute ago"), 11, "InkDim"), new Point(8, h - 18));
+        var now = Text(Ends?.To ?? "Now", 11, "InkDim");
         dc.DrawText(now, new Point(w - now.Width - 8, h - 18));
         if (_series.Count < 2) return; // one line is named by the heading above the graph
         var x = w - 8;

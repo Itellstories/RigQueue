@@ -10,7 +10,7 @@
                    Text="Claude, Codex and other AI apps on this PC can fill the queue and check on it. Their jobs run back to back like your own."/>
         <CheckBox x:Name="Approve" Content="Ask me in Task Deck before a job they add runs" Checked="ApproveChanged" Unchecked="ApproveChanged"/>
         <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,20"
-                   Text="Leave this off if the app already asks you first. With it on, each job waits on the Queue page for your approval, and apps can only change their own jobs."/>
+                   Text="Leave this off if the app already asks you first. With it on, each job waits on the Queue page for your approval, and apps can only change their own jobs. A repeating job asks once, for all its runs."/>
 
         <TextBlock Text="Apps that have connected" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
         <Border Background="{DynamicResource Panel}" CornerRadius="6" Padding="16,2">

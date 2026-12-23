@@ -19,6 +19,9 @@ public sealed class QueueEngine : IDisposable
     readonly Dictionary<Guid, JobRun> _runs = [];
     readonly Dictionary<string, DateTime> _lastStart = [];
     readonly Dictionary<Guid, string> _stoppedBy = [];
+    readonly Dictionary<Guid, UsageTrack> _usage = [];
+    readonly List<Job> _ended = [];
+    (DateTime At, Dictionary<Guid, DateTime> Starts)? _forecast;
     readonly string _file, _logs, _scripts;
     readonly Tools _tools;
     readonly Func<Device, DeviceStatus> _status;
@@ -55,11 +58,12 @@ public sealed class QueueEngine : IDisposable
         }
         if (_state.Devices.All(d => d.Id != Device.ThisPcId))
             _state.Devices.Insert(0, new Device { Id = Device.ThisPcId, Name = "This PC", Kind = DeviceKind.ThisPc });
-        foreach (var job in _state.Jobs.Where(j => j.IsActive))
+        foreach (var job in _state.Jobs.Where(j => j.IsActive).ToList())
         {
             job.State = JobState.Interrupted;
             job.Message = "Task Deck closed while this was running.";
             job.Finished = File.GetLastWriteTime(_file);
+            PlanNext(job);
         }
         _timer = new Timer(_ => Tick(), null, 300, 500);
     }
@@ -71,6 +75,14 @@ public sealed class QueueEngine : IDisposable
     public List<Device> Devices() { lock (_lock) return _state.Devices.Select(d => d.Clone()).ToList(); }
     public string LogPath(Guid id) => Path.Combine(_logs, id.ToString("N") + ".log");
     public int RunningCount { get { lock (_lock) return _runs.Count; } }
+
+    /// <summary>Whether a job is running, or one will start by itself without anyone doing something and without a set time.</summary>
+    public bool HasMoreToDo()
+    {
+        lock (_lock)
+            return _runs.Count > 0 || !_state.QueuePaused && _state.Jobs.Any(j => j is { State: JobState.Queued, OnHold: false, NeedsApproval: false } && !(j.NotBefore > DateTime.Now)
+                && !GroupPaused(j.Group) && FindDevice(j.DeviceId) is { Paused: false } d && _status(d).Online && (j.AfterJobId is not { } after || Find(after) is not { State: JobState.Queued or JobState.Interrupted }));
+    }
 
     public List<JobSpan> Spans()
     {
@@ -93,13 +105,30 @@ public sealed class QueueEngine : IDisposable
     /// <summary>How long this command took on this device the last time it succeeded.</summary>
     public TimeSpan? Estimate(Job job) { lock (_lock) return _state.Durations.TryGetValue(DurationKey(job), out var s) ? TimeSpan.FromSeconds(s) : null; }
 
+    /// <summary>CPU and memory over the job's run. Empty when it ran on another device or ended within seconds.</summary>
+    public List<UsagePoint> Usage(Guid id)
+    {
+        lock (_lock) if (_usage.TryGetValue(id, out var track)) return track.Points();
+        return UsageTrack.Load(UsagePath(id));
+    }
+
+    string UsagePath(Guid id) => Path.Combine(_logs, id.ToString("N") + ".usage");
+
     static string DurationKey(Job job) => $"{job.DeviceId}|{job.WorkingDir}|{job.Command}";
     Job? Find(Guid id) => _state.Jobs.Find(j => j.Id == id);
     Device? FindDevice(string id) => _state.Devices.Find(d => d.Id == id);
 
     // ---- changing the queue ----
 
-    public void Add(IEnumerable<Job> jobs) => Change(() => _state.Jobs.AddRange(jobs.Select(j => j.Clone())));
+    public void Add(IEnumerable<Job> jobs) => Change(() => _state.Jobs.AddRange(jobs.Select(j => Settle(j.Clone()))));
+
+    /// <summary>Gives a repeating job its first start time and an identity for the series.</summary>
+    static Job Settle(Job job)
+    {
+        if (RepeatRule.Parse(job.Repeat) is not { } rule) (job.Repeat, job.Series) = ("", null);
+        else (job.Series, job.NotBefore) = (job.Series ?? Guid.NewGuid(), job.NotBefore ?? rule.First(DateTime.Now));
+        return job;
+    }
 
     /// <summary>Replaces a waiting or finished job's settings. Returns what is wrong, or null.</summary>
     public string? Update(Job edited)
@@ -113,7 +142,7 @@ public sealed class QueueEngine : IDisposable
             else if (DependsOn(edited.AfterJobId, edited.Id)) problem = "These jobs would wait for each other forever. Pick a different job to run after.";
             else
             {
-                var job = edited.Clone();
+                var job = Settle(edited.Clone());
                 (job.AddedBy, job.NeedsApproval) = (_state.Jobs[index].AddedBy, _state.Jobs[index].NeedsApproval);
                 _state.Jobs[index] = job;
             }
@@ -132,6 +161,19 @@ public sealed class QueueEngine : IDisposable
     }
 
     public void SetQueuePaused(bool paused) => Change(() => _state.QueuePaused = paused);
+
+    public List<string> PausedGroups() { lock (_lock) return [.. _state.PausedGroups]; }
+    bool GroupPaused(string group) => group.Length > 0 && _state.PausedGroups.Contains(group, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Like pausing the queue, for one group: running jobs keep going and no new ones start.</summary>
+    public void SetGroupPaused(string group, bool paused) => Change(() =>
+    {
+        _state.PausedGroups.RemoveAll(g => g.Equals(group, StringComparison.OrdinalIgnoreCase));
+        if (paused) _state.PausedGroups.Add(group);
+    });
+
+    public Preferences Preferences { get { lock (_lock) return _state.Preferences.Clone(); } }
+    public void EditPreferences(Action<Preferences> edit) => Change(() => edit(_state.Preferences));
 
     public void SetHold(Guid id, bool hold) => Change(() => { if (Find(id) is { State: JobState.Queued } j) j.OnHold = hold; });
 
@@ -166,7 +208,7 @@ public sealed class QueueEngine : IDisposable
             {
                 job.State = JobState.Cancelled;
                 job.Finished = DateTime.Now;
-                job.Message = $"{by ?? "You"} cancelled it before it started.";
+                job.Message = $"{by ?? "You"} cancelled it before it started." + (job.Repeat.Length > 0 ? " It won't repeat any more." : "");
             }
         });
     }
@@ -187,9 +229,12 @@ public sealed class QueueEngine : IDisposable
         if (Find(id) is not { IsFinished: true } job) return;
         _state.Jobs.Remove(job);
         _state.Jobs.Add(job);
+        // If the series is still going, this is one extra run and not a second series.
+        if (_state.Jobs.Any(j => j.Id != id && !j.IsFinished && j.Series is { } s && s == job.Series)) (job.Repeat, job.Series) = ("", null);
         (job.State, job.Attempt, job.Started, job.Finished, job.RetryAt, job.ExitCode, job.Message) = (JobState.Queued, 0, null, null, null, null, "");
         (job.CpuSeconds, job.PeakMemory, job.NotBefore, job.OnHold, job.NeedsApproval) = (0, 0, null, false, needsApproval);
         TryDelete(LogPath(id));
+        TryDelete(UsagePath(id));
     });
 
     /// <summary>Ignores the start conditions and starts now, even if the queue is paused or the device is full.</summary>
@@ -229,6 +274,7 @@ public sealed class QueueEngine : IDisposable
             }
             _state.Jobs.Remove(job);
             TryDelete(LogPath(job.Id));
+            TryDelete(UsagePath(job.Id));
             TryDelete(Path.Combine(_scripts, job.Id.ToString("N") + ".cmd"));
         }
     }
@@ -312,7 +358,43 @@ public sealed class QueueEngine : IDisposable
             Schedule(out _);
             Save();
         }
+        Announce();
+    }
+
+    /// <summary>Tells the window about changes, and about jobs that ended. Call it without holding the lock.</summary>
+    void Announce()
+    {
+        List<Job> ended;
+        lock (_lock)
+        {
+            _forecast = null;
+            ended = [.. _ended];
+            _ended.Clear();
+        }
         Changed?.Invoke();
+        foreach (var job in ended) JobFinished?.Invoke(job);
+    }
+
+    /// <summary>Everything that happens once a job has its final result.</summary>
+    void End(Job job)
+    {
+        _ended.Add(job.Clone());
+        PlanNext(job);
+    }
+
+    /// <summary>Queues the next run of a repeating job. Earlier runs stay in the list, the last ten of them.</summary>
+    void PlanNext(Job job)
+    {
+        const int keep = 10;
+        if (RepeatRule.Parse(job.Repeat) is not { } rule) return;
+        var next = job.Clone();
+        (next.Id, next.State, next.Attempt, next.Created) = (Guid.NewGuid(), JobState.Queued, 0, DateTime.Now);
+        (next.Started, next.Finished, next.RetryAt, next.ExitCode, next.Message, next.WaitingFor) = (null, null, null, null, "", "");
+        (next.CpuSeconds, next.PeakMemory, next.OnHold, next.AfterJobId) = (0, 0, false, null);
+        next.NotBefore = rule.Next(job.Started ?? DateTime.Now, DateTime.Now);
+        _state.Jobs.Add(next);
+        var old = _state.Jobs.Where(j => j.IsFinished && j.Series == job.Series).OrderByDescending(j => j.Finished).Skip(keep).Select(j => j.Id).ToHashSet();
+        if (old.Count > 0) RemoveWhere(j => old.Contains(j.Id));
     }
 
     void Tick()
@@ -323,8 +405,10 @@ public sealed class QueueEngine : IDisposable
             if (_closing) return;
             changed = Schedule(out var save);
             if (save) Save();
+            foreach (var (id, run) in _runs)
+                if (run.Now() is { } now && _usage.TryGetValue(id, out var track)) track.Add(DateTime.Now, now.CpuSeconds, now.Memory);
         }
-        if (changed) Changed?.Invoke();
+        if (changed) Announce();
     }
 
     /// <param name="save">Something worth keeping changed, not just the text that says what a job is waiting for.</param>
@@ -333,18 +417,19 @@ public sealed class QueueEngine : IDisposable
         save = false;
         if (_closing) return false;
         var changed = false;
+        var room = new Room(_state.Jobs.Where(j => _runs.ContainsKey(j.Id)));
         foreach (var job in _state.Jobs.Where(j => j.State == JobState.Queued).ToList())
         {
-            var reason = WaitReason(job, out var device);
+            var reason = WaitReason(job, room, out var device);
             if (job.State != JobState.Queued) { changed = save = true; continue; } // skipped
-            if (reason is null) { Start(job, device!); changed = save = true; }
+            if (reason is null) { Start(job, device!); if (job.IsActive) room.Add(job); changed = save = true; }
             else if (job.WaitingFor != reason) { job.WaitingFor = reason; changed = true; }
         }
         return changed;
     }
 
     /// <summary>Null when the job may start now; otherwise the reason it can't, in words for the queue list.</summary>
-    string? WaitReason(Job job, out Device? device)
+    string? WaitReason(Job job, Room room, out Device? device)
     {
         device = FindDevice(job.DeviceId);
         if (device is null) return "Its device was removed";
@@ -355,6 +440,7 @@ public sealed class QueueEngine : IDisposable
                 job.State = JobState.Skipped;
                 job.Finished = DateTime.Now;
                 job.Message = $"Skipped because “{first.Name}” didn't succeed.";
+                End(job);
                 return "";
             }
             return first.State == JobState.Interrupted ? $"Waiting for “{first.Name}”, which was interrupted" : $"After “{first.Name}”";
@@ -362,15 +448,66 @@ public sealed class QueueEngine : IDisposable
         if (job.NeedsApproval) return "Waiting for your approval";
         if (job.OnHold) return "On hold";
         if (_state.QueuePaused) return "Queue is paused";
+        if (GroupPaused(job.Group)) return $"{job.Group} is paused";
         if (device.Paused) return $"{device.Name} is paused";
         var now = DateTime.Now;
         if (job.RetryAt is { } retry && retry > now) return $"Trying again at {retry:T}";
         if (job.NotBefore is { } at && at > now) return at.Date == now.Date ? $"Starts at {at:t}" : $"Starts {at:ddd d MMM, HH:mm}";
         var status = _status(device);
         if (!status.Online) return status.Message.Length > 0 ? status.Message : $"{device.Name} is not connected";
-        var id = device.Id;
-        if (_runs.Keys.Count(k => Find(k)?.DeviceId == id) >= device.Slots) return $"Next in line on {device.Name}";
-        return LoadReason(job, device);
+        return room.Reason(job, device, FindDevice) ?? LoadReason(job, device);
+    }
+
+    /// <summary>
+    /// Plays the queue forward to see when waiting jobs should start, going by how long each command took last time. Leaves
+    /// out jobs it can't know about: those behind a command that hasn't run before, on hold, or waiting for the PC to calm down.
+    /// </summary>
+    public Dictionary<Guid, DateTime> StartTimes()
+    {
+        lock (_lock)
+        {
+            if (_forecast is not { } known || DateTime.Now - known.At > TimeSpan.FromSeconds(5)) _forecast = known = (DateTime.Now, Forecast(DateTime.Now));
+            return new(known.Starts);
+        }
+    }
+
+    Dictionary<Guid, DateTime> Forecast(DateTime now)
+    {
+        var starts = new Dictionary<Guid, DateTime>();
+        if (_state.QueuePaused) return starts;
+        TimeSpan? Usual(Job j) => _state.Durations.TryGetValue(DurationKey(j), out var s) ? TimeSpan.FromSeconds(s) : null;
+
+        // The end is null when nobody knows: a first run, one that is paused, or one that takes longer than usual.
+        var running = new List<(Job Job, DateTime? End)>();
+        foreach (var job in _state.Jobs.Where(j => j.IsActive))
+            running.Add((job, job.State == JobState.Running && job.Started + Usual(job) is { } end && end > now ? end : null));
+
+        var online = _state.Devices.Where(d => !d.Paused && _status(d).Online).ToDictionary(d => d.Id);
+        var waiting = _state.Jobs.Where(j => j is { State: JobState.Queued, OnHold: false, NeedsApproval: false, MaxCpu: null, MaxGpu: null, MinFreeMemoryGb: null }
+            && online.ContainsKey(j.DeviceId) && !GroupPaused(j.Group)).ToList();
+        var unmet = _state.Jobs.Where(j => j.State != JobState.Succeeded).Select(j => j.Id).ToHashSet();
+        for (var time = now; waiting.Count > 0;)
+        {
+            DateTime? next = null;
+            void Consider(DateTime? at) { if (at > time && (next is null || at < next)) next = at; }
+            var room = new Room(running.Select(r => r.Job));
+            foreach (var job in waiting.ToList())
+            {
+                var ready = job.RetryAt > job.NotBefore || job.NotBefore is null ? job.RetryAt : job.NotBefore;
+                if (ready > time) { Consider(ready); continue; }
+                if (job.AfterJobId is { } after && unmet.Contains(after) || room.Reason(job, online[job.DeviceId], FindDevice) is not null) continue;
+                starts[job.Id] = time;
+                waiting.Remove(job);
+                room.Add(job);
+                running.Add((job, time + Usual(job)));
+            }
+            foreach (var r in running) Consider(r.End);
+            if (next is not { } then) break;
+            time = then;
+            foreach (var r in running.Where(r => r.End <= time)) unmet.Remove(r.Job.Id); // expected to succeed
+            running.RemoveAll(r => r.End <= time);
+        }
+        return starts;
     }
 
     string? LoadReason(Job job, Device device)
@@ -408,14 +545,16 @@ public sealed class QueueEngine : IDisposable
         {
             if (job.Attempt > 1) File.AppendAllText(LogPath(job.Id), $"\n--- Attempt {job.Attempt} ---\n");
             run = new JobRun(Launching.Plan(job, device, _tools, _scripts), LogPath(job.Id), device.Name,
-                job.TimeoutMinutes is > 0 and var m ? TimeSpan.FromMinutes(m) : null);
+                job.TimeoutMinutes is > 0 and var m ? TimeSpan.FromMinutes(m) : null, job.MaxMemoryGb);
         }
         catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             (job.State, job.Finished, job.Message) = (JobState.Failed, DateTime.Now, e.Message);
+            End(job);
             return;
         }
         _runs[job.Id] = run;
+        if (_usage.TryGetValue(job.Id, out var track)) track.Restart(); else _usage[job.Id] = new UsageTrack();
         new Thread(() => Run(job.Id, run)) { IsBackground = true, Name = "Job " + job.Name }.Start();
     }
 
@@ -425,10 +564,10 @@ public sealed class QueueEngine : IDisposable
         try { result = run.Execute(); }
         catch (Exception e) { result = new RunResult(JobState.Failed, null, "Task Deck hit a problem running this: " + e.Message, 0, 0); }
 
-        Job? finished = null;
         lock (_lock)
         {
             _runs.Remove(id);
+            if (_usage.TryGetValue(id, out var track)) track.Save(UsagePath(id));
             _stoppedBy.Remove(id, out var stopper);
             if (_closing || Find(id) is not { } job) return;
             (job.State, job.Finished, job.ExitCode, job.Message) = (result.State, DateTime.Now, result.ExitCode, result.Message);
@@ -440,12 +579,15 @@ public sealed class QueueEngine : IDisposable
                 job.State = JobState.Queued;
                 job.RetryAt = DateTime.Now.AddSeconds(Math.Min(60, 5 * Math.Pow(2, job.Attempt - 1)));
             }
-            else finished = job.Clone();
+            else
+            {
+                _usage.Remove(id);
+                End(job);
+            }
             Schedule(out _);
             Save();
         }
-        Changed?.Invoke();
-        if (finished is not null) JobFinished?.Invoke(finished);
+        Announce();
     }
 
     void Save()

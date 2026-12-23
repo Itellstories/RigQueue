@@ -20,15 +20,21 @@ public static class CommandLine
             --gpu-below <percent>        Start only when the GPU is less busy than this
             --free-memory <GB>           Start only with this much memory free
             --time-limit <minutes>       Stop it after this long
+            --max-memory <GB>            Stop it if it uses more memory than this
             --retries <number>           Try again this often if it fails
+            --group <name>               The project it belongs to
+            --uses <a,b>                 What it needs to itself, such as gpu or emulator
+            --repeat <when>              every 30m, every 6h, daily 02:30, weekdays 09:00 or mon,thu 18:00
             --wait                       Wait for it to end and show its output
 
-        deck list [--all]                Unfinished jobs, or all of them
+        deck list [--all] [--group <name>]   Unfinished jobs, or all of them
         deck show <id>                   One job, with the end of its output
         deck wait <id>                   Wait for a job to end; exits with its exit code
         deck cancel|pause|resume <id>    Stop, freeze or continue a job
         deck hold|release <id>           Keep a waiting job from starting, or let it
         deck again <id>                  Run a finished job again
+        deck pause-group <name>          Start no new jobs from a group
+        deck resume-group <name>         Let them start again
         deck devices                     The devices that can run jobs
         deck mcp                         MCP server for AI apps, over standard input and output
 
@@ -38,7 +44,8 @@ public static class CommandLine
     static readonly Dictionary<string, string> AddOptions = new()
     {
         ["--name"] = "name", ["--device"] = "device", ["--shell"] = "shell", ["--folder"] = "folder", ["--at"] = "start_at", ["--after"] = "after_job",
-        ["--cpu-below"] = "max_cpu_percent", ["--gpu-below"] = "max_gpu_percent", ["--free-memory"] = "min_free_memory_gb", ["--time-limit"] = "time_limit_minutes", ["--retries"] = "retries"
+        ["--cpu-below"] = "max_cpu_percent", ["--gpu-below"] = "max_gpu_percent", ["--free-memory"] = "min_free_memory_gb", ["--time-limit"] = "time_limit_minutes", ["--retries"] = "retries",
+        ["--max-memory"] = "max_memory_gb", ["--group"] = "group", ["--uses"] = "uses", ["--repeat"] = "repeat"
     };
 
     public static async Task<int> Run(string[] arguments, TextReader input, TextWriter output, TextWriter errors)
@@ -74,10 +81,11 @@ public static class CommandLine
                 case "list":
                 {
                     var all = args.Remove("--all");
+                    var group = TakeOption(args, "--group");
                     Finish(args, 0);
-                    var result = await Ask("list_jobs", new JsonObject { ["show"] = all ? "all" : "unfinished", ["limit"] = 500 });
+                    var result = await Ask("list_jobs", new JsonObject { ["show"] = all ? "all" : "unfinished", ["limit"] = 500, ["group"] = group });
                     var jobs = result["jobs"]!.AsArray();
-                    await Show(result, jobs.Count == 0 ? "No jobs." : Table(["ID", "STATUS", "DEVICE", "JOB", "DETAILS"], jobs.Select(j => Row(j!, "id", "status", "device", "name", j!["waiting_for"] is null ? "message" : "waiting_for"))));
+                    await Show(result, jobs.Count == 0 ? "No jobs." : Table(["ID", "STATUS", "DEVICE", "JOB", "DETAILS"], jobs.Select(j => (string[])[.. Row(j!, "id", "status", "device", "name"), Why(j!)])));
                     return 0;
                 }
                 case "show":
@@ -91,6 +99,12 @@ public static class CommandLine
                 {
                     var job = await Ask("control_job", new JsonObject { ["job"] = Finish(args, 1, "Give the job's id.")[0], ["action"] = verb == "again" ? "run_again" : verb });
                     await Show(job, verb == "cancel" && !Waiting.Ended(job) ? $"{job["id"]}  stopping: {job["name"]}" : Summary(job));
+                    return 0;
+                }
+                case "pause-group" or "resume-group":
+                {
+                    var result = await Ask("control_group", new JsonObject { ["group"] = Finish(args, 1, "Give the group's name.")[0], ["action"] = verb[..^6] });
+                    await Show(result, $"{result["group"]} is {(verb == "pause-group" ? "paused" : "no longer paused")}: {result["running"]} running, {result["waiting"]} waiting");
                     return 0;
                 }
                 case "devices":
@@ -133,7 +147,14 @@ public static class CommandLine
         return args.Count == count ? args : throw new DeckException(problem.Length > 0 ? problem : $"“{args[0]}” doesn't belong here. Run deck help to see what does.");
     }
 
-    static string Summary(JsonNode job) => $"{job["id"]}  {job["status"]}: {job["name"]}" + (job["waiting_for"]?.ToString() is { Length: > 0 } why ? $" ({why})" : "");
+    static string Summary(JsonNode job) => $"{job["id"]}  {job["status"]}: {job["name"]}" + (job["waiting_for"] is not null && Why(job) is { Length: > 0 } why ? $" ({why})" : "");
+
+    static string Why(JsonNode job)
+    {
+        if (job["waiting_for"]?.ToString() is not { } why) return job["message"]?.ToString() ?? "";
+        // A set start time already says it.
+        return job["expected_start"] is { } at && !why.StartsWith("Starts ") && DateTimeOffset.TryParse(at.ToString(), out var t) && t > DateTimeOffset.Now.AddSeconds(30) ? $"{why}, starts around {t.LocalDateTime:t}" : why;
+    }
 
     static string Details(JsonNode job)
     {

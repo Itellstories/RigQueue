@@ -97,6 +97,7 @@ public sealed partial class DeckServer : IDisposable
                 "list_jobs" => ListJobs(args),
                 "get_job" => GetJob(args),
                 "control_job" => ControlJob(from, args),
+                "control_group" => ControlGroup(from, args),
                 "list_devices" => ListDevices(args),
                 _ => throw new DeckException("This version of Task Deck doesn't know that request. Use the deck.exe that came with it.")
             };
@@ -122,14 +123,23 @@ public sealed partial class DeckServer : IDisposable
     {
         var items = args.List("jobs");
         var stop = args.Flag("stop_on_failure");
+        var group = args.Text("group");
         args.Done();
         if (items.Count == 0) throw new DeckException("jobs is empty. Give at least one job.");
         var jobs = new List<Job>();
         foreach (var item in items)
         {
-            try { jobs.Add(Build(from, new Args(item))); }
-            catch (DeckException e) when (items.Count > 1) { throw new DeckException($"Nothing was added. Job {jobs.Count + 1} of {items.Count}: {e.Message}"); }
-            if (stop && jobs.Count > 1) jobs[^1].AfterJobId ??= jobs[^2].Id;
+            if (group is not null && item["group"] is null) item["group"] = group;
+            try
+            {
+                jobs.Add(Build(from, new Args(item)));
+                if (stop && jobs.Count > 1 && jobs[^1].AfterJobId is null)
+                {
+                    jobs[^1].AfterJobId = jobs[^2].Id;
+                    Refuse(jobs[^1]);
+                }
+            }
+            catch (DeckException e) when (items.Count > 1) { throw new DeckException($"Nothing was added. Job {items.IndexOf(item) + 1} of {items.Count}: {e.Message}"); }
         }
         MakeRoom(jobs.Count);
         _queue.Add(jobs);
@@ -140,6 +150,11 @@ public sealed partial class DeckServer : IDisposable
     {
         if (_queue.Jobs().Count(j => j.AddedBy.Length > 0 && j.State == JobState.Queued) + count > MaxWaiting)
             throw new DeckException($"Programs can have at most {MaxWaiting} jobs waiting. Let some finish or cancel them first.");
+    }
+
+    void Refuse(Job job)
+    {
+        if (job.Conflict(_queue.Devices().First(d => d.Id == job.DeviceId)) is { } problem) throw new DeckException(problem);
     }
 
     Job Build(string from, Args args)
@@ -166,6 +181,10 @@ public sealed partial class DeckServer : IDisposable
         if (local && folder.Length > 0 && !Path.IsPathFullyQualified(folder)) throw new DeckException($"Give the whole path of the folder, not “{folder}”.");
         if (local && folder.Length > 0 && !Directory.Exists(folder)) throw new DeckException($"The folder {folder} doesn't exist.");
 
+        var repeat = args.Text("repeat")?.Trim() ?? "";
+        if (repeat.Length > 0) repeat = RepeatRule.Parse(repeat)?.ToString() ?? throw new DeckException($"“{OneLine(repeat, 40)}” isn't a way to repeat. Use {RepeatRule.Examples}.");
+        var uses = args.Words("uses").Select(u => OneLine(u, 40)).Where(u => u.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (uses.Length > 10) throw new DeckException("uses can name at most 10 things.");
         var name = OneLine(args.Text("name") ?? "", 100);
         var job = new Job
         {
@@ -174,9 +193,11 @@ public sealed partial class DeckServer : IDisposable
             NotBefore = args.Text("start_at") is { Length: > 0 } at ? ReadTime(at, DateTime.Now) : null,
             MaxCpu = args.Number("max_cpu_percent", 1, 100), MaxGpu = args.Number("max_gpu_percent", 1, 100), MinFreeMemoryGb = args.Number("min_free_memory_gb", 0.1, 4096),
             TimeoutMinutes = args.Number("time_limit_minutes", 0.1, 100_000), Retries = (int)(args.Number("retries", 0, 100) ?? 0),
+            MaxMemoryGb = args.Number("max_memory_gb", 0.1, 4096), Group = OneLine(args.Text("group") ?? "", 40), Uses = uses, Repeat = repeat,
             AddedBy = from, NeedsApproval = _queue.ApproveFirst
         };
         args.Done();
+        Refuse(job);
         return job;
     }
 
@@ -184,8 +205,10 @@ public sealed partial class DeckServer : IDisposable
     {
         var show = args.Text("show")?.ToLowerInvariant() ?? "all";
         var limit = (int)(args.Number("limit", 1, 500) ?? 50);
+        var group = args.Text("group")?.Trim() ?? "";
         args.Done();
         var jobs = _queue.Jobs();
+        if (group.Length > 0) jobs.RemoveAll(j => !j.Group.Equals(group, StringComparison.OrdinalIgnoreCase));
         var picked = jobs.Where(j => j.IsActive).Concat(jobs.Where(j => j.State == JobState.Queued)).Concat(jobs.Where(j => j.IsFinished).OrderByDescending(j => j.Finished));
         picked = show switch
         {
@@ -195,7 +218,7 @@ public sealed partial class DeckServer : IDisposable
         var list = picked.ToList();
         return new JsonObject
         {
-            ["now"] = Time(DateTime.Now), ["queue_paused"] = _queue.QueuePaused, ["total"] = list.Count,
+            ["now"] = Time(DateTime.Now), ["queue_paused"] = _queue.QueuePaused, ["paused_groups"] = new JsonArray([.. _queue.PausedGroups().Select(g => (JsonNode)g)]), ["total"] = list.Count,
             ["jobs"] = new JsonArray([.. list.Take(limit).Select(j => (JsonNode)Describe(j, false))])
         };
     }
@@ -245,6 +268,21 @@ public sealed partial class DeckServer : IDisposable
         return Describe(Find(job.Id.ToString()), true);
     }
 
+    JsonObject ControlGroup(string from, Args args)
+    {
+        var group = OneLine(args.Text("group") ?? "", 40);
+        var action = args.Text("action")?.ToLowerInvariant() ?? "";
+        args.Done();
+        if (group.Length == 0) throw new DeckException("group is missing. Give the group's name.");
+        if (action is not ("pause" or "resume")) throw new DeckException("action must be pause or resume.");
+        if (_queue.ApproveFirst) throw new DeckException($"{from} can't pause or resume a group while the approval setting on the AI apps page in Task Deck is on.");
+        var jobs = _queue.Jobs().Where(j => j.Group.Equals(group, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (jobs.Count == 0 && !_queue.PausedGroups().Contains(group, StringComparer.OrdinalIgnoreCase)) throw new DeckException($"No job is in a group called “{group}”.");
+        if (jobs.Count > 0) group = jobs[0].Group; // as it is spelled in the queue
+        _queue.SetGroupPaused(group, action == "pause");
+        return new JsonObject { ["group"] = group, ["paused"] = action == "pause", ["running"] = jobs.Count(j => j.IsActive), ["waiting"] = jobs.Count(j => j.State == JobState.Queued) };
+    }
+
     JsonObject ListDevices(Args args)
     {
         args.Done();
@@ -282,6 +320,10 @@ public sealed partial class DeckServer : IDisposable
             ["added_by"] = j.AddedBy.Length > 0 ? j.AddedBy : "the person using this PC"
         };
         if (j.State == JobState.Queued) o["waiting_for"] = j.NeedsApproval ? "Someone has to approve it in the Task Deck window" : j.WaitingFor;
+        if (_queue.StartTimes().TryGetValue(j.Id, out var expected) && j.State == JobState.Queued) o["expected_start"] = Time(expected);
+        if (j.Group.Length > 0) o["group"] = j.Group;
+        if (j.Uses.Length > 0) o["uses"] = new JsonArray([.. j.Uses.Select(u => (JsonNode)u)]);
+        if (j.Repeat.Length > 0 && !j.IsFinished) o["repeat"] = j.Repeat;
         o["command"] = full || j.Command.Length <= 200 ? j.Command : j.Command[..200] + "…";
         if (full)
         {
@@ -291,6 +333,9 @@ public sealed partial class DeckServer : IDisposable
             if (j.AfterJobId is { } after) o["after_job"] = ShortId(after);
             if (j.NotBefore is { } at) o["start_at"] = Time(at);
             if (j.Attempt > 1) o["attempt"] = j.Attempt;
+            if (j.MaxMemoryGb is { } most) o["max_memory_gb"] = most;
+            var (cpu, peak) = j.IsActive ? _queue.LiveUsage(j.Id) : (j.CpuSeconds, j.PeakMemory);
+            if (peak > 0) (o["cpu_seconds"], o["peak_memory_gb"]) = (Math.Round(cpu, 1), Math.Round(peak / (double)(1 << 30), 2));
         }
         if (j.Started is { } started && j.State != JobState.Queued)
         {
@@ -383,6 +428,17 @@ public sealed partial class DeckServer : IDisposable
         }
 
         public bool Flag(string name) => Text(name)?.ToLowerInvariant() switch { null or "" or "false" => false, "true" => true, _ => throw new DeckException($"{name} must be true or false.") };
+
+        /// <summary>A list of words, or one text with commas between them.</summary>
+        public string[] Words(string name)
+        {
+            _known.Add(name);
+            return values[name] switch
+            {
+                null => [], JsonValue v => v.ToString().Split(','), JsonArray a when a.All(i => i is JsonValue) => [.. a.Select(i => i!.ToString())],
+                _ => throw new DeckException($"{name} must be a list of words.")
+            };
+        }
 
         public List<JsonObject> List(string name)
         {

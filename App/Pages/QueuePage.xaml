@@ -1,4 +1,4 @@
-<UserControl x:Class="TaskDeck.Pages.QueuePage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+<UserControl x:Class="TaskDeck.Pages.QueuePage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:c="clr-namespace:TaskDeck.Controls">
   <Grid>
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="1.1*" MinHeight="110"/><RowDefinition Height="Auto"/><RowDefinition Height="1*" MinHeight="110"/>
@@ -19,6 +19,18 @@
         <TextBlock x:Name="ApprovalText" Style="{StaticResource Body}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
       </DockPanel>
     </Border>
+    <ItemsControl x:Name="Groups" Focusable="False" Margin="0,0,0,4" AutomationProperties.Name="Groups">
+      <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+      <ItemsControl.ItemTemplate><DataTemplate>
+        <Button Click="ToggleGroup" Margin="0,0,8,8" Padding="10,5" ToolTip="{Binding Tip}" AutomationProperties.Name="{Binding Tip}">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Style="{StaticResource Icon}" FontSize="11" Text="{Binding Glyph}"/>
+            <TextBlock Text="{Binding Name}" MaxWidth="220" TextTrimming="CharacterEllipsis" Margin="8,0,0,0" FontSize="13"/>
+            <TextBlock Text="{Binding Count}" Style="{StaticResource Dim}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+          </StackPanel>
+        </Button>
+      </DataTemplate></ItemsControl.ItemTemplate>
+    </ItemsControl>
     </StackPanel>
 
     <!-- one track per device: what runs now, then what comes next -->
@@ -75,11 +87,14 @@
             </StackPanel>
           </DataTemplate></DataGridTemplateColumn.CellTemplate>
         </DataGridTemplateColumn>
-        <DataGridTextColumn Header="Job" Binding="{Binding Name}" Width="1.3*" ElementStyle="{StaticResource TextCell}"/>
-        <DataGridTextColumn Header="Runs on" Binding="{Binding Device}" Width="140" ElementStyle="{StaticResource TextCell}"/>
+        <DataGridTextColumn Header="Job" Binding="{Binding Name}" Width="1.1*" ElementStyle="{StaticResource TextCell}"/>
+        <DataGridTextColumn x:Name="GroupColumn" Header="Group" Binding="{Binding Group}" Width="105" ElementStyle="{StaticResource TextCell}"/>
+        <DataGridTextColumn Header="Runs on" Binding="{Binding Device}" Width="125" ElementStyle="{StaticResource TextCell}"/>
         <DataGridTextColumn Header="Added by" Binding="{Binding AddedBy}" Width="110" ElementStyle="{StaticResource TextCell}"/>
-        <DataGridTextColumn Header="Details" Binding="{Binding Detail}" Width="1.7*" ElementStyle="{StaticResource TextCell}"/>
-        <DataGridTextColumn Header="Time" Binding="{Binding Time}" Width="90" ElementStyle="{StaticResource NumberCell}" HeaderStyle="{StaticResource HeaderRight}"/>
+        <DataGridTextColumn Header="Details" Binding="{Binding Detail}" Width="1.9*">
+          <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock" BasedOn="{StaticResource TextCell}"><Setter Property="ToolTip" Value="{Binding Detail}"/></Style></DataGridTextColumn.ElementStyle>
+        </DataGridTextColumn>
+        <DataGridTextColumn Header="Time" Binding="{Binding Time}" Width="75" ElementStyle="{StaticResource NumberCell}" HeaderStyle="{StaticResource HeaderRight}"/>
       </DataGrid.Columns>
     </DataGrid>
     <StackPanel x:Name="EmptyHint" Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,30,0,0">
@@ -94,12 +109,21 @@
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
       <DockPanel Margin="0,0,0,8">
         <StackPanel x:Name="Actions" DockPanel.Dock="Right" Orientation="Horizontal"/>
+        <Button x:Name="ViewButton" DockPanel.Dock="Right" Content="Show usage" Click="SwitchView" Padding="10,5" FontSize="12" ToolTip="CPU and memory over the whole run"/>
         <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
           <TextBlock x:Name="OutputTitle" Style="{StaticResource Heading}" TextTrimming="CharacterEllipsis"/>
           <TextBlock x:Name="OutputNote" Style="{StaticResource Dim}" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
       </DockPanel>
-      <Border Grid.Row="1" Background="{DynamicResource Chart}" CornerRadius="6" Padding="2">
+      <Grid x:Name="UsageView" Grid.Row="1" Visibility="Collapsed">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+        <TextBlock x:Name="CpuNote" Style="{StaticResource Body}" Margin="0,0,0,6"/>
+        <TextBlock x:Name="MemoryNote" Grid.Column="2" Style="{StaticResource Body}" Margin="0,0,0,6"/>
+        <c:LineChart x:Name="CpuChart" Grid.Row="1" AutomationProperties.Name="CPU use"/>
+        <c:LineChart x:Name="MemoryChart" Grid.Row="1" Grid.Column="2" AutomationProperties.Name="Memory use"/>
+      </Grid>
+      <Border x:Name="LogView" Grid.Row="1" Background="{DynamicResource Chart}" CornerRadius="6" Padding="2">
         <TextBox x:Name="LogBox" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource Ink}" FontFamily="{StaticResource LogFont}" FontSize="12"
                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" VerticalContentAlignment="Top" TextAlignment="Left" AcceptsReturn="True" IsUndoEnabled="False" AutomationProperties.Name="Job output"/>
       </Border>

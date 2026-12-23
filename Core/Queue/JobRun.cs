@@ -14,13 +14,14 @@ public sealed class JobRun
     readonly LaunchPlan _plan;
     readonly string _logPath, _deviceName;
     readonly TimeSpan? _timeout;
+    readonly double? _maxMemoryGb;
     readonly MarkerFilter _markers = new();
     readonly object _lock = new(), _pauseLock = new();
     ContainedProcess? _process;
     volatile bool _cancelled, _paused;
 
-    public JobRun(LaunchPlan plan, string logPath, string deviceName, TimeSpan? timeout) =>
-        (_plan, _logPath, _deviceName, _timeout) = (plan, logPath, deviceName, timeout);
+    public JobRun(LaunchPlan plan, string logPath, string deviceName, TimeSpan? timeout, double? maxMemoryGb) =>
+        (_plan, _logPath, _deviceName, _timeout, _maxMemoryGb) = (plan, logPath, deviceName, timeout, maxMemoryGb);
 
     public bool CanPause => !_plan.Remote || _markers.Pid != 0 && _plan.Signal?.Invoke(_markers.Pid, RemoteSignal.Pause) is not null;
 
@@ -30,6 +31,12 @@ public sealed class JobRun
     {
         // For a remote job these would describe the local ssh or adb client, which is not what anyone wants to know.
         lock (_lock) return _plan.Remote || _process is null ? default : _process.Usage();
+    }
+
+    /// <summary>CPU time so far and memory in use now; null when it runs elsewhere or hasn't started.</summary>
+    public (double CpuSeconds, double Memory)? Now()
+    {
+        lock (_lock) return _plan.Remote || _process is null ? null : (_process.Usage().CpuSeconds, _process.Memory());
     }
 
     public void Cancel() => _cancelled = true;
@@ -74,7 +81,7 @@ public sealed class JobRun
             var pump = Task.Factory.StartNew(() => Pump(process), TaskCreationOptions.LongRunning);
             var active = TimeSpan.Zero; // time spent paused doesn't count towards the limit
             var clock = Stopwatch.StartNew();
-            var timedOut = false;
+            bool timedOut = false, tooBig = false;
             var stopReached = true;
             while (!process.WaitForExit(200))
             {
@@ -82,7 +89,8 @@ public sealed class JobRun
                 clock.Restart();
                 if (!_paused) active += step;
                 timedOut = !_cancelled && _timeout is { } limit && active >= limit;
-                if (!_cancelled && !timedOut) continue;
+                tooBig = !_cancelled && !timedOut && !_plan.Remote && _maxMemoryGb is { } most && process.Memory() > most * (1 << 30);
+                if (!_cancelled && !timedOut && !tooBig) continue;
                 if (_plan.Remote) stopReached = SendSignal(RemoteSignal.Stop);
                 process.Kill();
                 process.WaitForExit(5000);
@@ -95,6 +103,7 @@ public sealed class JobRun
             var orphan = stopReached ? "" : $" Task Deck couldn't reach {_deviceName} to stop it, so it may still be running there.";
             if (_cancelled) return new RunResult(JobState.Cancelled, null, "You stopped it." + orphan, cpu, peak);
             if (timedOut) return new RunResult(JobState.TimedOut, null, $"Stopped after its {_timeout!.Value.TotalMinutes:0.##}-minute limit." + orphan, cpu, peak);
+            if (tooBig) return new RunResult(JobState.Failed, null, $"Stopped because it used more than {_maxMemoryGb:0.##} GB of memory.", cpu, peak);
 
             var code = process.ExitCode;
             if (_plan.Remote)

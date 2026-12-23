@@ -11,11 +11,16 @@ if (args.Length > 0 && args[0] == "-T") return FakeSsh(args);
 var root = Path.Combine(Path.GetTempPath(), "taskdeck-tests-" + Guid.NewGuid().ToString("N")[..8]);
 Directory.CreateDirectory(root);
 int passed = 0, failed = 0;
+// Give part of a name to run only those tests, or 2/3 to run the second of three equal parts.
 var only = args.FirstOrDefault();
+var part = only?.Split('/') is [var a1, var a2] && int.TryParse(a1, out var n1) && int.TryParse(a2, out var n2) ? (Index: n1 - 1, Count: n2) : (Index: 0, Count: 1);
+if (part.Count > 1) only = null;
+var number = 0;
 
 void Test(string name, Action body)
 {
     if (only is not null && !name.Contains(only, StringComparison.OrdinalIgnoreCase)) return;
+    if (number++ % part.Count != part.Index) return;
     var clock = Stopwatch.StartNew();
     try { body(); passed++; Console.WriteLine($"pass  {name} ({clock.Elapsed.TotalSeconds:0.0}s)"); }
     catch (Exception e) { failed++; Console.WriteLine($"FAIL  {name}\n      {e.Message}"); }
@@ -290,6 +295,98 @@ Test("device watcher detects systems and reads load", () =>
     foreach (var d in devices.Take(2)) { var s = w.Status(d); Console.WriteLine($"      {d.Name}: {s.System}, CPU {s.Cpu:0}%, memory {s.MemPercent:0}%, up {s.Uptime}"); Check(s.MemPercent is > 5 and < 100, "memory"); }
 });
 
+// ------------------------------------------------------------ sharing, groups, repeats and limits
+
+Test("jobs that use different things run together, the same thing never", () =>
+{
+    using var e = Engine();
+    Job U(string name, params string[] uses) => J("ping -n 3 127.0.0.1 >nul", j => { j.Name = name; j.Uses = uses; });
+    Job g1 = U("g1", "gpu"), g2 = U("g2", "GPU"), em = U("em", "emulator"), both = U("both", "gpu", "emulator"), em2 = U("em2", "emulator"), plain = U("plain"), net = U("net", "net");
+    e.Add([g1, g2, em, both, em2, plain, net]);
+    Until(() => e.RunningCount == 2, "gpu and emulator side by side");
+    Same("g1 em", string.Join(' ', e.Jobs().Where(j => j.IsActive).Select(j => j.Name)), "first pair");
+    Check(Get(e, g2).WaitingFor == "Waiting for GPU, which \u201cg1\u201d is using", Get(e, g2).WaitingFor);
+    foreach (var j in new[] { g1, g2, em, both, em2, plain, net }) Finish(e, j, 40);
+    var all = e.Jobs();
+    foreach (var a in all) foreach (var b in all.Where(b => b.Id != a.Id && b.Started < a.Finished && a.Started < b.Finished))
+        Check(a.Uses.Length > 0 && b.Uses.Length > 0 && !a.Uses.Intersect(b.Uses, StringComparer.OrdinalIgnoreCase).Any(), $"{a.Name} and {b.Name} ran at the same time");
+    Check(Get(e, g2).Started < Get(e, both).Started && Get(e, both).Started < Get(e, em2).Started, "jobs that share something must keep their order");
+    Check(Get(e, plain).Started < Get(e, net).Started, "a job behind it took the plain job's turn");
+});
+Test("at most four different jobs run beside each other", () =>
+{
+    using var e = Engine();
+    var jobs = Enumerable.Range(0, 6).Select(i => J("ping -n 3 127.0.0.1 >nul", j => j.Uses = ["thing " + i])).ToList(); e.Add(jobs);
+    Thread.Sleep(1200); Same(4, e.RunningCount, "running"); foreach (var j in jobs) Finish(e, j);
+});
+Test("groups pause and resume as a whole, also after a restart", () =>
+{
+    var dir = Path.Combine(root, "groups"); Job a = J("echo a", j => j.Group = "One"), b = J("echo b", j => j.Group = "Two");
+    using (var e = Engine(dir)) { e.SetGroupPaused("one", true); e.Add([a, b]); Finish(e, b); Same("One is paused", Get(e, a).WaitingFor, "reason"); Check(!e.HasMoreToDo(), "a paused group is not more to do"); }
+    using var again = Engine(dir); Thread.Sleep(700); Same(JobState.Queued, Get(again, a).State, "after a restart"); again.SetGroupPaused("ONE", false); Finish(again, a);
+});
+Test("repeat rules: reading, writing and the next time", () =>
+{
+    var now = new DateTime(2026, 5, 15, 21, 0, 0); // a Friday
+    foreach (var (text, canonical, next) in new[] { ("every 90m", "every 90m", now.AddMinutes(80)), ("Every 2h", "every 2h", now.AddMinutes(110)), ("every 1440m", "every 1d", now.AddMinutes(1430)), ("daily 2:30", "daily 02:30", now.Date.AddDays(1).AddHours(2.5)),
+        ("daily 21:00", "daily 21:00", now.AddDays(1)), ("weekdays 09:00", "weekdays 09:00", now.Date.AddDays(3).AddHours(9)), ("thu, mon 18:00", "mon,thu 18:00", now.Date.AddDays(3).AddHours(18)), ("friday 21:30", "fri 21:30", now.AddMinutes(30)), ("mon,tue,wed,thu,fri 9:00", "weekdays 09:00", now.Date.AddDays(3).AddHours(9)) })
+    {
+        var rule = RepeatRule.Parse(text) ?? throw new Exception("refused " + text);
+        Same(canonical, rule.ToString(), text); Same(canonical, RepeatRule.Parse(rule.ToString())!.ToString(), "again: " + text); Same(next, rule.Next(now.AddMinutes(-10), now), "next: " + text);
+    }
+    Same(now, RepeatRule.Parse("every 5m")!.Next(now.AddMinutes(-10), now), "an interval that has already passed");
+    foreach (var bad in new[] { "", "daily", "every 0m", "every m", "daily 25:00", "someday 10:00", "every 0.5m", "10:00" }) Same(null, RepeatRule.Parse(bad), bad);
+});
+Test("a repeating job runs again, keeps ten runs, and ends when cancelled", () =>
+{
+    using var e = Engine();
+    Job Waiting() => e.Jobs().Single(j => j.State == JobState.Queued);
+    var j = J("echo tick", x => x.Repeat = "daily 02:30"); e.Add([j]);
+    Check(Get(e, j).NotBefore is { } at && at > DateTime.Now && at.TimeOfDay == TimeSpan.FromHours(2.5), "first start " + Get(e, j).NotBefore);
+    for (var i = 0; i < 12; i++) { var id = Waiting().Id; e.StartNow(id); Until(() => e.Jobs().Any(x => x.State == JobState.Queued && x.Id != id), "the next run"); }
+    Same(10, e.Jobs().Count(x => x.State == JobState.Succeeded), "runs kept"); Check(Waiting().NotBefore > DateTime.Now, "next start");
+    e.RunAgain(e.Jobs().First(x => x.IsFinished).Id); Until(() => e.Jobs().Count(x => !x.IsFinished) == 1, "the extra run"); Same(1, e.Jobs().Count(x => x.State == JobState.Queued), "one series, not two");
+    e.Cancel(Waiting().Id); Thread.Sleep(600); Same(0, e.Jobs().Count(x => !x.IsFinished), "after cancelling"); Check(e.Jobs().Any(x => x.Message.Contains("won't repeat")), "message");
+});
+Test("a failing or interrupted repeating job still comes back", () =>
+{
+    var dir = Path.Combine(root, "repeat"); Job bad = J("exit 1", j => j.Repeat = "every 1h"), slow = J("ping -n 60 127.0.0.1", j => j.Repeat = "every 1h");
+    using (var e = Engine(dir)) { e.Add([bad, slow]); Until(() => Get(e, slow).State == JobState.Running, "the second one"); Same(JobState.Failed, Get(e, bad).State, "first"); Same(1, e.Jobs().Count(j => j.State == JobState.Queued), "next runs"); }
+    using var again = Engine(dir); Same(JobState.Interrupted, Get(again, slow).State, "after reopening"); Same(2, again.Jobs().Count(j => j is { State: JobState.Queued, Repeat: "every 1h" }), "next runs after reopening");
+});
+Test("memory limit stops a job, and use is recorded", () =>
+{
+    using var e = Engine();
+    Job J2(double gb) => J("$all = @(); 1..30 | % { $all += ,(New-Object byte[] 40MB); Start-Sleep -Milliseconds 100 }", j => { j.Shell = ShellKind.PowerShell; j.MaxMemoryGb = gb; });
+    Job greedy = J2(0.5), fine = J2(3); e.Add([greedy, fine]);
+    var r = Finish(e, greedy, 40); Same(JobState.Failed, r.State, "state"); Check(r.Message == "Stopped because it used more than 0.5 GB of memory.", r.Message);
+    Same(JobState.Succeeded, Finish(e, fine, 40).State, "job within its limit");
+    var use = e.Usage(fine.Id); Check(use.Count >= 2 && use.Max(p => p.Memory) > 700e6 && use.Max(p => p.Memory) <= Get(e, fine).PeakMemory * 1.01, $"{use.Count} readings, {use.Select(p => p.Memory).DefaultIfEmpty().Max():0}");
+    e.Remove([fine.Id]); Same(0, e.Usage(fine.Id).Count, "readings after removing");
+});
+Test("usage readings: right numbers, limited size", () =>
+{
+    var t = new UsageTrack(); var start = new DateTime(2026, 1, 1); var file = Path.Combine(root, "x.usage");
+    for (var i = 0; i < 20_000; i++) t.Add(start.AddSeconds(i), i * 0.5 * Environment.ProcessorCount, i == 7777 ? 9e9 : 1e9);
+    var p = t.Points(); Check(p.Count is > 250 and < 600, $"{p.Count} points"); Check(p.All(x => Math.Abs(x.Cpu - 50) < 0.5), "cpu"); Same(9e9, p.Max(x => x.Memory), "peak"); Check((p[^1].Time - p[0].Time).TotalSeconds > 19_000, "span");
+    t.Save(file); var back = UsageTrack.Load(file); Same(p.Count, back.Count, "saved"); Same(p[5].Time, back[5].Time, "time");
+});
+Test("start times are worked out from earlier runs", () =>
+{
+    using var e = Engine();
+    Job Four() => J("ping -n 5 127.0.0.1 >nul"); Job once = Four(); e.Add([once]); Finish(e, once);
+    Job a = Four(), b = Four(), c = Four(), fresh = J("echo never seen"), after = Four(), held = J("ping -n 5 127.0.0.1 >nul", j => j.OnHold = true); var now = DateTime.Now; e.Add([a, b, c, fresh, after, held]);
+    var s = e.StartTimes(); double At(Job j) => (s[j.Id] - now).TotalSeconds;
+    Check(At(b) is > 3 and < 6 && At(c) is > 7 and < 11 && At(fresh) is > 11 and < 16, $"{At(b):0.0} {At(c):0.0} {At(fresh):0.0}"); Check(!s.ContainsKey(after.Id), "nobody knows how long the new command takes"); Check(!s.ContainsKey(held.Id), "a held job has no time");
+    Until(() => Get(e, b).State == JobState.Running, "b"); Check(Math.Abs((Get(e, b).Started!.Value - s[b.Id]).TotalSeconds) < 1.5, "the forecast was off");
+});
+Test("a long queue is planned quickly", () =>
+{
+    using var e = Engine(); var once = J("echo x"); e.Add([once]); Finish(e, once); e.SetHold(once.Id, false);
+    e.Add([J("ping -n 60 127.0.0.1")]); e.Add(Enumerable.Range(0, 500).Select(i => J("echo x", j => { if (i % 3 > 0) j.Uses = ["t" + i % 5]; })));
+    var clock = Stopwatch.StartNew(); for (var i = 0; i < 5; i++) { e.SetHold(Guid.Empty, true); e.StartTimes(); } Check(clock.Elapsed.TotalSeconds < 2, $"{clock.Elapsed.TotalSeconds:0.00} s");
+});
+
 // ------------------------------------------------------------ AI apps and the command line
 
 (QueueEngine, DeckServer, string) Served()
@@ -378,6 +475,21 @@ Test("bad requests are refused with a reason", () =>
     using var raw = new System.IO.Pipes.NamedPipeClientStream(".", DeckLink.Key(dir), System.IO.Pipes.PipeDirection.InOut); raw.Connect(2000);
     raw.Write("not json\n"u8); Check(new StreamReader(raw).ReadLine()!.Contains("error"), "garbage"); Ask(dir, "x", "list_devices");
 });
+Test("programs can use groups, uses, repeats and memory limits", () =>
+{
+    var (e, server, dir) = Served(); using var _ = e; using var __ = server; e.SaveDevice(Ssh("nas", RemoteOs.Posix)); e.SetQueuePaused(true);
+    JsonObject one(string more) => JsonNode.Parse($$"""{"command":"echo hi"{{more}} }""")!.AsObject();
+    var added = Ask(dir, "Codex", "add_jobs", new() { ["group"] = "Site", ["jobs"] = new JsonArray(one(""), one(""","group":"Other","uses":["gpu","GPU"," port 80 "],"max_memory_gb":2"""), one(""","repeat":"Weekdays 9:00" """)) })["jobs"]!.AsArray();
+    Same("Site Other Site", string.Join(' ', added.Select(j => j!["group"])), "groups"); Same("gpu,port 80", string.Join(',', e.Jobs()[1].Uses), "uses"); Same("weekdays 09:00", added[2]!["repeat"]!.ToString(), "repeat"); Same(2.0, e.Jobs()[1].MaxMemoryGb, "limit");
+    void No(string expect, JsonObject a, string op = "add_job") { var why = Refused(dir, "x", op, a); Check(why.Contains(expect), $"{a} gave: {why}"); }
+    No("isn't a way to repeat", one(""","repeat":"often" """)); No("only works for commands that run on this PC", one(""","device":"nas","max_memory_gb":1""")); No("can't also wait", one($$""","repeat":"every 1h","after_job":"{{added[0]!["id"]}}" """)); No("list of words", one(""","uses":[["a"]]"""));
+    No("Job 2 of 2", new() { ["stop_on_failure"] = true, ["jobs"] = new JsonArray(one(""), one(""","repeat":"every 1h" """)) }, "add_jobs"); Same(3, e.Jobs().Count, "nothing more should have been added");
+    e.SetQueuePaused(false); Same(0, Deck(dir, "pause-group", "nowhere").Code == 1 ? 0 : 1, "unknown group");
+    var add = Deck(dir, "add", "echo cli", "--group", "site", "--uses", "a, b", "--max-memory", "1.5", "--at", "+1h"); Same(0, add.Code, add.Err); Same("a b", string.Join(' ', e.Jobs()[^1].Uses), "uses from the command line");
+    Check(Deck(dir, "pause-group", "SITE").Out.StartsWith("Site is paused"), "pause"); Same("Site", e.PausedGroups().Single(), "paused"); Check(Deck(dir, "list", "--group", "Site").Out.Contains("Site is paused"), "reason"); Check(!Deck(dir, "list", "--all", "--group", "Site").Out.Contains("Other"), "filter");
+    Same(0, Deck(dir, "resume-group", "site").Code, "resume"); Same(0, e.PausedGroups().Count, "resumed");
+    e.ApproveFirst = true; No("while the approval setting", new() { ["group"] = "Site", ["action"] = "pause" }, "control_group");
+});
 Test("start times", () =>
 {
     var now = new DateTime(2026, 5, 10, 21, 0, 0);
@@ -418,7 +530,7 @@ Test("MCP: a whole conversation", () =>
     Same("2025-06-18", hello["protocolVersion"]!.ToString(), "version");
     Send("""{"jsonrpc":"2.0","method":"notifications/initialized"}"""); // must not be answered
     e.SetQueuePaused(true);
-    var tools = Call("tools/list", "{}")["result"]!["tools"]!.AsArray(); Same("add_jobs list_jobs get_job control_job list_devices", string.Join(' ', tools.Select(t => t!["name"])), "tools");
+    var tools = Call("tools/list", "{}")["result"]!["tools"]!.AsArray(); Same("add_jobs list_jobs get_job control_job control_group list_devices", string.Join(' ', tools.Select(t => t!["name"])), "tools");
     var added = Call("tools/call", """{"name":"add_jobs","arguments":{"jobs":[{"command":"echo one\necho two","retries":1}]}}""")["result"]!;
     Same(false, added["isError"]!.GetValue<bool>(), added.ToString()); var id = JsonNode.Parse(added["content"]![0]!["text"]!.ToString())!["jobs"]![0]!["id"]!.ToString();
     Same("Claude Code", e.Jobs().Single().AddedBy, "name"); Same(1, e.Jobs().Single().Retries, "retries");

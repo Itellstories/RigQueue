@@ -4,14 +4,23 @@
     <Style x:Key="Label" TargetType="TextBlock" BasedOn="{StaticResource Body}"><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="Margin" Value="0,0,12,0"/></Style>
     <Style x:Key="Unit" TargetType="TextBlock" BasedOn="{StaticResource Dim}"><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="Margin" Value="6,0,18,0"/></Style>
   </Window.Resources>
-  <StackPanel Margin="22,18,22,20">
+  <DockPanel>
+    <StackPanel DockPanel.Dock="Bottom" Margin="22,0,22,20">
+    <TextBlock x:Name="Problem" Foreground="{DynamicResource Bad}" TextWrapping="Wrap" FontSize="13" Margin="0,12,0,0" Visibility="Collapsed"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+      <Button Content="Cancel" IsCancel="True" Margin="0,0,8,0"/>
+      <Button x:Name="SaveButton" Content="Add to queue" Click="Save" Style="{DynamicResource AccentButtonStyle}"/>
+    </StackPanel>
+    </StackPanel>
+  <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+  <StackPanel Margin="22,18,22,0">
     <TextBlock Text="Command" Style="{StaticResource Body}" Margin="0,0,0,5"/>
     <TextBox x:Name="CommandBox" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="84" MaxHeight="200" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" FontFamily="{StaticResource LogFont}" FontSize="12.5" AutomationProperties.Name="Command"/>
     <CheckBox x:Name="SplitBox" Content="Make each line its own job" Margin="0,6,0,0"/>
 
     <Grid Margin="0,14,0,0">
       <Grid.ColumnDefinitions><ColumnDefinition Width="112"/><ColumnDefinition/></Grid.ColumnDefinitions>
-      <Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/></Grid.RowDefinitions>
       <TextBlock Text="Name" Style="{StaticResource Label}"/>
       <TextBox x:Name="NameBox" Grid.Column="1" VerticalAlignment="Center" AutomationProperties.Name="Name" ToolTip="Leave empty to use the command itself"/>
       <TextBlock Grid.Row="1" Text="Runs on" Style="{StaticResource Label}"/>
@@ -23,6 +32,8 @@
         <Button x:Name="BrowseButton" DockPanel.Dock="Right" Content="Browse" Click="Browse" Margin="8,0,0,0"/>
         <TextBox x:Name="FolderBox" AutomationProperties.Name="In folder"/>
       </DockPanel>
+      <TextBlock Grid.Row="4" Text="Group" Style="{StaticResource Label}"/>
+      <TextBox x:Name="GroupBox" Grid.Row="4" Grid.Column="1" VerticalAlignment="Center" AutomationProperties.Name="Group" ToolTip="The project it belongs to. You can pause a whole group at once."/>
     </Grid>
     <TextBlock x:Name="DeviceHint" Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="112,2,0,0"/>
 
@@ -34,6 +45,13 @@
           <DatePicker x:Name="DateBox" Width="150" AutomationProperties.Name="Not before, date"/>
           <TextBox x:Name="TimeBox" Width="84" Margin="8,0,0,0" AutomationProperties.Name="Not before, time"/><TextBlock Text="time, such as 22:30" Style="{StaticResource Unit}"/>
         </StackPanel>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+          <TextBlock Text="Repeat" Width="100" Style="{StaticResource Label}"/>
+          <ComboBox x:Name="RepeatBox" Width="190" DisplayMemberPath="Label" SelectionChanged="RepeatChanged" AutomationProperties.Name="Repeat"/>
+          <StackPanel x:Name="RepeatMore" Orientation="Horizontal"><TextBox x:Name="RepeatValue" Width="84" Margin="8,0,0,0" AutomationProperties.Name="Repeat time or minutes"/><TextBlock x:Name="RepeatUnit" Style="{StaticResource Unit}"/></StackPanel>
+        </StackPanel>
+        <DockPanel Margin="0,0,0,2"><TextBlock Text="Uses" Width="100" Style="{StaticResource Label}"/><TextBox x:Name="UsesBox" AutomationProperties.Name="Uses"/></DockPanel>
+        <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="112,0,0,10" Text="Such as gpu, emulator. Jobs that use the same thing never overlap. Jobs that use different things can run side by side."/>
         <StackPanel Orientation="Horizontal">
           <TextBlock Text="Only when" Width="100" Style="{StaticResource Label}"/>
           <TextBlock Text="CPU below" Style="{StaticResource Unit}" Margin="0,0,6,0"/><TextBox x:Name="CpuBox" Width="52" AutomationProperties.Name="CPU below, percent"/><TextBlock Text="%" Style="{StaticResource Unit}" Margin="6,0,14,0"/>
@@ -45,16 +63,17 @@
       </StackPanel>
     </Expander>
     <Expander x:Name="Trouble" Header="If something goes wrong" Margin="0,8,0,0">
+      <StackPanel>
       <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
         <TextBlock Text="Stop after" Style="{StaticResource Unit}" Margin="0,0,6,0"/><TextBox x:Name="LimitBox" Width="60" AutomationProperties.Name="Stop after, minutes"/><TextBlock Text="minutes" Style="{StaticResource Unit}"/>
         <TextBlock Text="Try again up to" Style="{StaticResource Unit}" Margin="0,0,6,0"/><TextBox x:Name="RetryBox" Width="60" AutomationProperties.Name="Try again up to, times"/><TextBlock Text="times" Style="{StaticResource Unit}"/>
       </StackPanel>
+      <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
+        <TextBlock Text="Stop above" Style="{StaticResource Unit}" Margin="0,0,6,0"/><TextBox x:Name="MaxMemoryBox" Width="60" AutomationProperties.Name="Stop above, GB of memory"/><TextBlock Text="GB of memory" Style="{StaticResource Unit}"/>
+      </StackPanel>
+      </StackPanel>
     </Expander>
-
-    <TextBlock x:Name="Problem" Foreground="{DynamicResource Bad}" TextWrapping="Wrap" FontSize="13" Margin="0,12,0,0" Visibility="Collapsed"/>
-    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-      <Button Content="Cancel" IsCancel="True" Margin="0,0,8,0"/>
-      <Button x:Name="SaveButton" Content="Add to queue" Click="Save" Style="{DynamicResource AccentButtonStyle}"/>
-    </StackPanel>
   </StackPanel>
+  </ScrollViewer>
+  </DockPanel>
 </Window>

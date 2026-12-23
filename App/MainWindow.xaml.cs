@@ -22,8 +22,10 @@ public partial class MainWindow : Window
     readonly Dictionary<NavItem, UserControl> _pages = [];
     readonly List<StripItem> _strip = [];
     readonly DispatcherTimer _timer;
+    readonly TrayIcon _tray;
     bool _closeNow, _failed;
-    int _toApprove;
+    int _toApprove, _went, _wrong;
+    Guid? _notified;
 
     public MainWindow(string? page)
     {
@@ -33,7 +35,8 @@ public partial class MainWindow : Window
         [
             new("Queue", "\uE8FD", () => new QueuePage(), gap), new("Devices", "\uE772", () => new DevicesPage(), gap), new("AI apps", "\uE99A", () => new AppsPage(), gap),
             new("Performance", "\uE9D9", () => new PerformancePage(), new Thickness(0, 17, 0, 1)), new("Processes", "\uE71D", () => new ProcessesPage(), gap),
-            new("Startup apps", "\uE7E8", () => new StartupPage(), gap), new("Users", "\uE77B", () => new UsersPage(), gap), new("Services", "\uE912", () => new ServicesPage(), gap)
+            new("Startup apps", "\uE7E8", () => new StartupPage(), gap), new("Users", "\uE77B", () => new UsersPage(), gap), new("Services", "\uE912", () => new ServicesPage(), gap),
+            new("Settings", "\uE713", () => new SettingsPage(), new Thickness(0, 17, 0, 1))
         ];
         AddStrip("CPU", "Cpu", s => s.Cpu, 100, s => Format.Percent(s.Cpu));
         AddStrip("Memory", "Memory", s => s.MemPercent, 100, s => Format.Percent(s.MemPercent));
@@ -50,9 +53,48 @@ public partial class MainWindow : Window
         Activated += (_, _) => _failed = false;
         Closing += (_, e) =>
         {
-            var running = App.Queue.RunningCount;
-            if (running > 0 && !_closeNow && !App.Ask(running == 1 ? "A job is still running. Closing Task Deck stops it." : $"{running} jobs are still running. Closing Task Deck stops them.")) e.Cancel = true;
+            if (_closeNow) return;
+            var p = App.Queue.Preferences;
+            if (!p.KeepRunning) { e.Cancel = !MayStop(); return; }
+            e.Cancel = true;
+            Dispatcher.BeginInvoke(Hide); // a window can't be hidden while it is being closed
+            if (p.ToldAboutIcon) return;
+            _notified = null;
+            _tray!.Notify("Task Deck is still running", "Your queue keeps going. Click the icon by the clock to open it, or right-click it to quit.", false);
+            App.Queue.EditPreferences(x => x.ToldAboutIcon = true);
         };
+        _tray = new TrayIcon(this);
+        _tray.Opened += BringForward;
+        _tray.MenuWanted += ShowMenu;
+        _tray.NoticeClicked += () =>
+        {
+            BringForward();
+            if (_notified is not { } id) return;
+            Nav.SelectedItem = Nav.Items[0];
+            ((QueuePage)Page.Content).Select(id);
+        };
+        Closed += (_, _) => _tray.Dispose();
+    }
+
+    static bool MayStop() => App.Queue.RunningCount is var running && running == 0
+        || App.Ask(running == 1 ? "A job is still running. Closing Task Deck stops it." : $"{running} jobs are still running. Closing Task Deck stops them.");
+
+    public void Quit()
+    {
+        if (App.Queue.RunningCount > 0) BringForward(); // so that the question isn't hidden
+        if (MayStop()) CloseNow();
+    }
+
+    void ShowMenu()
+    {
+        var menu = new ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint };
+        void Item(string label, Action action) { var item = new MenuItem { Header = label }; item.Click += (_, _) => action(); menu.Items.Add(item); }
+        Item("Open Task Deck", BringForward);
+        Item(App.Queue.QueuePaused ? "Resume queue" : "Pause queue", () => App.Queue.SetQueuePaused(!App.Queue.QueuePaused));
+        menu.Items.Add(new Separator());
+        Item("Quit Task Deck", Quit);
+        SetForegroundWindow(new WindowInteropHelper(this).Handle); // otherwise the menu stays open when you click elsewhere
+        menu.IsOpen = true;
     }
 
     void AddStrip(string name, string brush, Func<SystemSample, double> read, double? max, Func<SystemSample, string> text)
@@ -85,9 +127,11 @@ public partial class MainWindow : Window
         ((IPage)page).Refresh();
     }
 
+    bool Showing => IsVisible && WindowState != WindowState.Minimized;
+
     void RefreshStrip()
     {
-        if (WindowState == WindowState.Minimized || App.Monitor.Latest is not { } now) return;
+        if (!Showing || App.Monitor.Latest is not { } now) return;
         var span = TimeSpan.FromMinutes(1);
         var history = App.Monitor.History(span);
         var times = history.Select(s => s.Time).ToList();
@@ -105,29 +149,62 @@ public partial class MainWindow : Window
         QueueText.Text = App.Queue.SaveError is { } error ? "The queue can't be saved: " + error
             : (App.Queue.QueuePaused ? "Queue paused, " : "") + (running + waiting == 0 ? "no jobs waiting" : $"{running} running, {waiting} waiting") + (toApprove == 0 ? "" : toApprove == 1 ? ", 1 needs approval" : $", {toApprove} need approval");
         Title = toApprove == 0 ? "Task Deck" : $"Task Deck ({toApprove} to approve)";
-        if (toApprove > _toApprove && !IsActive) FlashWindow(new WindowInteropHelper(this).Handle, true);
+        if (toApprove > _toApprove && !IsActive)
+        {
+            FlashWindow(new WindowInteropHelper(this).Handle, true);
+            var job = jobs.Last(j => j.State == JobState.Queued && j.NeedsApproval);
+            Notify(job.Id, "A job needs your approval", $"{job.AddedBy} wants to run “{job.Name}”.", false);
+        }
         _toApprove = toApprove;
         Taskbar.ProgressState = _failed ? TaskbarItemProgressState.Error : running > 0 ? TaskbarItemProgressState.Indeterminate : TaskbarItemProgressState.None;
         Taskbar.ProgressValue = _failed ? 1 : 0;
         App.KeepAwake(running > 0);
-        if (WindowState != WindowState.Minimized) (Page.Content as IPage)?.Refresh();
+        _tray.SetTip(running + waiting == 0 ? "Task Deck" : $"Task Deck: {running} running, {waiting} waiting{(App.Queue.QueuePaused ? ", paused" : "")}");
+        if (_went + _wrong > 0 && !App.Queue.HasMoreToDo()) Done();
+        if (Showing) (Page.Content as IPage)?.Refresh();
     }
 
     void OnFinished(Job job)
     {
-        if (IsActive) return;
-        if (job.State is JobState.Failed or JobState.TimedOut) _failed = true;
-        var left = App.Queue.Jobs().Any(j => j.IsActive || j.State == JobState.Queued);
-        if (_failed || !left) FlashWindow(new WindowInteropHelper(this).Handle, true); // only when there is something to look at
+        var wrong = job.State is JobState.Failed or JobState.TimedOut;
+        if (wrong) _wrong++;
+        else if (job.State == JobState.Succeeded && job.Repeat.Length == 0) _went++;
+        if (!wrong || IsActive) return;
+        _failed = true;
+        FlashWindow(new WindowInteropHelper(this).Handle, true);
+        if (App.Queue.Preferences.NotifyFailed) Notify(job.Id, job.State == JobState.TimedOut ? "A job ran out of time" : "A job failed", $"{job.Name}\n{job.Message}", true);
+    }
+
+    /// <summary>Nothing is left that could start by itself soon.</summary>
+    void Done()
+    {
+        var (went, wrong) = (_went, _wrong);
+        (_went, _wrong) = (0, 0);
+        if (IsActive || !App.Queue.Preferences.NotifyDone) return;
+        if (went == 0 && wrong == 1 && App.Queue.Preferences.NotifyFailed) return; // that one was just reported
+        FlashWindow(new WindowInteropHelper(this).Handle, true);
+        static string Count(int n) => n == 1 ? "1 job" : $"{n} jobs";
+        Notify(null, "The queue is finished", wrong == 0 ? $"{Count(went)} succeeded." : went == 0 ? $"{Count(wrong)} failed." : $"{Count(went)} succeeded, {wrong} failed.", wrong > 0);
+    }
+
+    void Notify(Guid? job, string title, string text, bool warning)
+    {
+        _notified = job;
+        _tray.Notify(title, text, warning);
     }
 
     public void BringForward()
     {
+        Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
+        RefreshAll();
     }
 
-    public void CloseNow() { _closeNow = true; Close(); }
+    public void Leaving() => _closeNow = true;
+    public void CloseNow() { Leaving(); Close(); }
+
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
 
     [DllImport("user32.dll")] static extern bool FlashWindow(IntPtr hwnd, bool invert);
 }

@@ -52,6 +52,7 @@ public partial class App : Application
         var window = new MainWindow(Option("--page"));
         MainWindow = window;
         window.Show();
+        SessionEnding += (_, _) => window.Leaving(); // signing out must not be held up by a window that wants to stay
         ThreadPool.RegisterWaitForSingleObject(_show, (_, _) => Dispatcher.BeginInvoke(window.BringForward), null, -1, false);
         _server = new DeckServer(DataDir, Queue, Watcher.Status, LoadOf);
         if (Queue.StartupWarning is { } warning) Tell(warning);

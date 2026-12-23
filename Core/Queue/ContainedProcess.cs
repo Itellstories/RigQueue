@@ -141,6 +141,17 @@ public sealed unsafe class ContainedProcess : IDisposable
         }
     }
 
+    /// <summary>Memory the whole tree has reserved right now, in bytes.</summary>
+    public ulong Memory()
+    {
+        lock (_lock)
+        {
+            if (_disposed) return 0;
+            var usage = stackalloc ulong[2]; // now, and at most
+            return QueryInformationJobObject(_job, 28, usage, 16, 0) ? usage[0] : 0;
+        }
+    }
+
     public void Dispose()
     {
         lock (_lock)
