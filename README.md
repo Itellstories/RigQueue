@@ -38,12 +38,7 @@ Not included: Task Manager's App history page, and network use per process, whic
 
 ## Get it
 
-GitHub builds the app on every push. Open the latest run under **Actions** and download **TaskDeck**. Unzip it and keep `TaskDeck.exe` and `deck.exe` in the same folder. To publish a version on the Releases page, push a tag:
-
-```
-git tag v1.0.0
-git push origin v1.0.0
-```
+Open the [latest release](../../releases/latest) and download `TaskDeck.exe` and `deck.exe`. Keep them in the same folder and open `TaskDeck.exe`. There is nothing to install. It needs 64-bit Windows 10 or 11.
 
 The app isn't code-signed, so Windows SmartScreen or your antivirus may check it the first time.
 
@@ -101,6 +96,8 @@ dotnet run --project Tests
 
 The queue and job output are kept in `%LOCALAPPDATA%\TaskDeck`. Commands are saved there as plain text, so don't put passwords in them. Options: `--data <folder>`, `--theme light|dark`, `--page <name>`.
 
+GitHub builds and tests every push; the result is under **Actions**. Pushing a tag such as `v1.3.0` also publishes it as a release.
+
 ## Code
 
 - `Core/Monitoring` reads the system
@@ -109,3 +106,7 @@ The queue and job output are kept in `%LOCALAPPDATA%\TaskDeck`. Commands are sav
 - `App` is the interface (WPF)
 - `Cli` is `deck.exe`
 - `Tests` is a plain console program
+
+## License
+
+[MIT](LICENSE)

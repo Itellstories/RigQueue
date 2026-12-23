@@ -58,4 +58,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" TaskDeck.exe deck.exe --repo "$GITHUB_REPOSITORY" --title "Task Deck $TAG" --generate-notes
+        run: >
+          gh release create "$TAG" TaskDeck.exe deck.exe --repo "$GITHUB_REPOSITORY" --title "Task Deck $TAG" --generate-notes
+          --notes "Download both files into the same folder and open TaskDeck.exe. It needs 64-bit Windows 10 or 11. The app isn't code-signed, so Windows may ask before it opens the first time."
