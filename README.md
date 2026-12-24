@@ -2,6 +2,10 @@
 
 A Windows desktop app that shows what Task Manager shows, and runs a queue of commands, scripts and tests on this PC and the devices connected to it.
 
+Made for one PC that several AI coding apps share. Claude Code, Codex and other apps that support MCP put their builds, tests and renders in one queue, so they take turns instead of fighting over memory and the GPU.
+
+![The Queue page: two jobs running side by side, four waiting with their expected start times, and the live output of the selected job](docs/queue.png)
+
 ## What it does
 
 **Queue**
