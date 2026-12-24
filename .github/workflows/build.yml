@@ -21,28 +21,28 @@ jobs:
           dotnet-version: 9.0.x
 
       - name: Test
-        run: dotnet run --project Tests/TaskDeck.Tests.csproj -c Release
+        run: dotnet run --project Tests/RigQueue.Tests.csproj -c Release
 
-      # The app, and deck.exe for the command line and AI apps. Both run without installing .NET
+      # The app, and rigq.exe for the command line and AI apps. Both run without installing .NET
       - name: Publish the app
         run: >
-          dotnet publish App/TaskDeck.csproj -c Release -r win-x64 --self-contained -o out
+          dotnet publish App/RigQueue.csproj -c Release -r win-x64 --self-contained -o out
           -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none
       - name: Publish the command line
         run: >
-          dotnet publish Cli/Deck.csproj -c Release -r win-x64 --self-contained -o out
+          dotnet publish Cli/RigQueue.Cli.csproj -c Release -r win-x64 --self-contained -o out
           -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=none
       - name: Check that the command line starts
-        run: out/deck.exe help
+        run: out/rigq.exe help
       - name: Check that an open AI app survives an update
-        run: .github/check-update.ps1 out/deck.exe
+        run: .github/check-update.ps1 out/rigq.exe
 
       - uses: actions/upload-artifact@v4
         with:
-          name: TaskDeck
+          name: RigQueue
           path: |
-            out/TaskDeck.exe
-            out/deck.exe
+            out/RigQueue.exe
+            out/rigq.exe
           if-no-files-found: error
 
   # Pushing a tag such as v1.0.0 also puts the app on the Releases page.
@@ -55,11 +55,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: TaskDeck
+          name: RigQueue
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: >
-          gh release create "$TAG" TaskDeck.exe deck.exe --repo "$GITHUB_REPOSITORY" --title "Task Deck $TAG" --generate-notes
-          --notes "Download both files into the same folder and open TaskDeck.exe. It needs 64-bit Windows 10 or 11. The app isn't code-signed, so Windows may ask before it opens the first time."
+          gh release create "$TAG" RigQueue.exe rigq.exe --repo "$GITHUB_REPOSITORY" --title "RigQueue $TAG" --generate-notes
+          --notes "RigQueue was called Task Deck before version 2. Your queue moves over by itself. Download both files into the same folder and open RigQueue.exe. It needs 64-bit Windows 10 or 11. The app isn't code-signed, so Windows may ask before it opens the first time."

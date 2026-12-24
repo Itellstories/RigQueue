@@ -9,9 +9,9 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using TaskDeck.Core.Monitoring;
+using RigQueue.Core.Monitoring;
 
-namespace TaskDeck.Pages;
+namespace RigQueue.Pages;
 
 public sealed class ProcessRow(string key, bool child) : Vm
 {
@@ -237,7 +237,7 @@ public partial class ProcessesPage : UserControl, IPage
 
     static void End(List<ProcessSample> targets, string name)
     {
-        if (targets.Any(p => p.Pid == Environment.ProcessId)) { App.Tell("That's Task Deck itself. Close its window instead."); return; }
+        if (targets.Any(p => p.Pid == Environment.ProcessId)) { App.Tell("That's RigQueue itself. Close its window instead."); return; }
         if (!App.Ask($"End {name}?{(targets.Count > 1 && !name.Contains('(') ? $" That's {targets.Count} processes." : "")} Unsaved work in it will be lost.")) return;
         App.Try($"end {name}", () =>
         {

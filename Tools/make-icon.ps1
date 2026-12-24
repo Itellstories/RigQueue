@@ -1,4 +1,4 @@
-# Draws App\TaskDeck.ico: three queue tracks, one of them running. Only needed when the icon should change.
+# Draws App\RigQueue.ico: three queue tracks, one of them running. Only needed when the icon should change.
 Add-Type -AssemblyName System.Drawing
 $images = foreach ($size in 16, 24, 32, 48, 64, 256) {
   $bmp = New-Object Drawing.Bitmap $size, $size
@@ -32,4 +32,4 @@ foreach ($i in $images) {
   $offset += $i.Data.Length
 }
 foreach ($i in $images) { $w.Write([byte[]]$i.Data) }
-[IO.File]::WriteAllBytes((Join-Path $PSScriptRoot '..\App\TaskDeck.ico'), $out.ToArray())
+[IO.File]::WriteAllBytes((Join-Path $PSScriptRoot '..\App\RigQueue.ico'), $out.ToArray())

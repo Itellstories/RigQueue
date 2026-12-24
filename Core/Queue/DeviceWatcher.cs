@@ -4,9 +4,9 @@ using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
-using TaskDeck.Core.Monitoring;
+using RigQueue.Core.Monitoring;
 
-namespace TaskDeck.Core.Queue;
+namespace RigQueue.Core.Queue;
 
 /// <summary>Knows which devices can be reached, and reads load from phones and SSH computers.</summary>
 public sealed partial class DeviceWatcher : IDisposable

@@ -1,7 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 
-namespace TaskDeck.Pages;
+namespace RigQueue.Pages;
 
 public partial class SettingsPage : UserControl, IPage
 {

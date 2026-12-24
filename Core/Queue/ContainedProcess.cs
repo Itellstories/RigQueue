@@ -4,13 +4,13 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
-using TaskDeck.Core.Monitoring;
+using RigQueue.Core.Monitoring;
 
-namespace TaskDeck.Core.Queue;
+namespace RigQueue.Core.Queue;
 
 /// <summary>
 /// A child process inside a Windows job object. Everything it starts belongs to the same job object, so ending it ends
-/// the whole tree, and Windows also ends the tree if Task Deck itself goes away.
+/// the whole tree, and Windows also ends the tree if RigQueue itself goes away.
 /// </summary>
 public sealed unsafe class ContainedProcess : IDisposable
 {

@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace TaskDeck.Core.Queue;
+namespace RigQueue.Core.Queue;
 
 public enum JobState { Queued, Running, Paused, Succeeded, Failed, TimedOut, Cancelled, Interrupted, Skipped }
 
@@ -134,7 +134,7 @@ public sealed class Preferences
     public Preferences Clone() => (Preferences)MemberwiseClone();
 }
 
-public sealed class DeckState
+public sealed class RigState
 {
     public Preferences Preferences { get; set; } = new();
     public List<string> PausedGroups { get; set; } = [];

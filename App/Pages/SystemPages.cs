@@ -1,9 +1,9 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
-using TaskDeck.Core.Monitoring;
+using RigQueue.Core.Monitoring;
 
-namespace TaskDeck.Pages;
+namespace RigQueue.Pages;
 
 /// <summary>Shared layout of the plain list pages: a title, a few controls on the right and a table.</summary>
 public abstract class ListPage : UserControl, IPage

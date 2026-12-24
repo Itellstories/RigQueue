@@ -3,10 +3,10 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
-using TaskDeck.Core.Queue;
-using TaskDeck.Core.Remote;
+using RigQueue.Core.Queue;
+using RigQueue.Core.Remote;
 
-namespace TaskDeck.Pages;
+namespace RigQueue.Pages;
 
 public sealed class AppRow(string name) : Vm
 {
@@ -26,14 +26,14 @@ public partial class AppsPage : UserControl, IPage
         InitializeComponent();
         Known.ItemsSource = _apps;
 
-        var deck = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath)!, "deck.exe");
-        if (!File.Exists(deck))
+        var rigq = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath)!, "rigq.exe");
+        if (!File.Exists(rigq))
         {
-            Missing.Text = "deck.exe isn't in the same folder as TaskDeck.exe. Both come in the download, and AI apps need it to connect. Put them in one folder first.";
+            Missing.Text = "rigq.exe isn't in the same folder as RigQueue.exe. Both come in the download, and AI apps need it to connect. Put them in one folder first.";
             Missing.Visibility = Visibility.Visible;
         }
         // Only needed when this window was opened on a queue other than the usual one.
-        string[] data = App.DataDir.Equals(DeckLink.DefaultDataDir, StringComparison.OrdinalIgnoreCase) ? [] : ["--data", App.DataDir];
+        string[] data = App.DataDir.Equals(RigLink.DefaultDataDir, StringComparison.OrdinalIgnoreCase) ? [] : ["--data", App.DataDir];
         string[] mcp = ["mcp", .. data];
         string Json(object value) => JsonSerializer.Serialize(value, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         string Quote(string s) => s.Contains('\'') ? Json(s) : $"'{s}'"; // TOML takes a path in single quotes as it is
@@ -41,11 +41,11 @@ public partial class AppsPage : UserControl, IPage
 
         Setups.ItemsSource = new AppSetup[]
         {
-            new("Claude Code", "Run this once in a terminal.", $"claude mcp add --scope user task-deck -- \"{deck}\" mcp{extra}"),
-            new("Claude desktop app", "In Settings, Developer, Edit Config, add this to the file. If it already has an mcpServers part, put the task-deck line inside that. Then restart Claude.",
-                $"{{\n  \"mcpServers\": {{\n    \"task-deck\": {{ \"command\": {Json(deck)}, \"args\": {Json(mcp)} }}\n  }}\n}}"),
-            new("Codex", @"Add this to the end of %USERPROFILE%\.codex\config.toml, then restart Codex.", $"[mcp_servers.task-deck]\ncommand = {Quote(deck)}\nargs = [{string.Join(", ", mcp.Select(Quote))}]"),
-            new("Terminals, scripts and other AI apps", "Try this in PowerShell. Other apps that support MCP need the same program with the argument mcp.", $"& \"{deck}\"{extra} add \"echo hello\"")
+            new("Claude Code", "Run this once in a terminal.", $"claude mcp add --scope user rigqueue -- \"{rigq}\" mcp{extra}"),
+            new("Claude desktop app", "In Settings, Developer, Edit Config, add this to the file. If it already has an mcpServers part, put the rigqueue line inside that. Then restart Claude.",
+                $"{{\n  \"mcpServers\": {{\n    \"rigqueue\": {{ \"command\": {Json(rigq)}, \"args\": {Json(mcp)} }}\n  }}\n}}"),
+            new("Codex", @"Add this to the end of %USERPROFILE%\.codex\config.toml, then restart Codex.", $"[mcp_servers.rigqueue]\ncommand = {Quote(rigq)}\nargs = [{string.Join(", ", mcp.Select(Quote))}]"),
+            new("Terminals, scripts and other AI apps", "Try this in PowerShell. Other apps that support MCP need the same program with the argument mcp.", $"& \"{rigq}\"{extra} add \"echo hello\"")
         };
     }
 

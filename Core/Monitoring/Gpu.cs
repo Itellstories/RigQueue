@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace TaskDeck.Core.Monitoring;
+namespace RigQueue.Core.Monitoring;
 
 internal sealed record GpuAdapter(string Name, string LuidKey, bool IsNvidia, ulong DedicatedMemory, ulong SharedMemory);
 

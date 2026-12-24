@@ -1,4 +1,4 @@
-# Task Deck
+# RigQueue
 
 A Windows desktop app that shows what Task Manager shows, and runs a queue of commands, scripts and tests on this PC and the devices connected to it.
 
@@ -27,11 +27,11 @@ Made for one PC that several AI coding apps share. Claude Code, Codex and other 
 | This PC | | Command Prompt or PowerShell |
 | Android phone | Found by itself over USB. Needs USB debugging and the Android SDK platform tools (`adb`) | On the phone, or on this PC with `ANDROID_SERIAL` set |
 | Linux, Mac or Windows computer | SSH with a key. *Set up sign-in* helps with that | On that computer |
-| Anything plugged in (board, camera, drive) | *Add to queue* on the Devices page | On this PC, one job at a time, with `TASKDECK_DEVICE_ID` and `TASKDECK_PORT` set |
+| Anything plugged in (board, camera, drive) | *Add to queue* on the Devices page | On this PC, one job at a time, with `RIGQUEUE_DEVICE_ID` and `RIGQUEUE_PORT` set |
 
 **AI apps, scripts and terminals**
 - Claude, Codex and other AI apps that support MCP can add jobs, check on them and read their output.
-- `deck.exe` does the same from a terminal or a script.
+- `rigq.exe` does the same from a terminal or a script.
 - Jobs added this way run back to back like any other. See [Let AI apps use the queue](#let-ai-apps-use-the-queue).
 
 **Monitoring**
@@ -42,50 +42,54 @@ Not included: Task Manager's App history page, and network use per process, whic
 
 ## Get it
 
-Open the [latest release](../../releases/latest) and download `TaskDeck.exe` and `deck.exe`. Keep them in the same folder and open `TaskDeck.exe`. There is nothing to install. It needs 64-bit Windows 10 or 11.
+Open the [latest release](../../releases/latest) and download `RigQueue.exe` and `rigq.exe`. Keep them in the same folder and open `RigQueue.exe`. There is nothing to install. It needs 64-bit Windows 10 or 11.
 
 The app isn't code-signed, so Windows SmartScreen or your antivirus may check it the first time.
 
+### Coming from Task Deck
+
+RigQueue is the new name of Task Deck. Quit Task Deck, then open `RigQueue.exe`: your queue, history and settings move over by themselves. `deck.exe` is now `rigq.exe`, so connect your AI apps again from the **AI apps** page and remove their old `task-deck` entry. Jobs that read `TASKDECK_` variables need `RIGQUEUE_` instead.
+
 ## Let AI apps use the queue
 
-Open the **AI apps** page in Task Deck. It has the text to copy for Claude Code, the Claude desktop app and Codex, with the right path filled in. For any other app that supports MCP over standard input and output, the command is `deck.exe mcp`.
+Open the **AI apps** page in RigQueue. It has the text to copy for Claude Code, the Claude desktop app and Codex, with the right path filled in. For any other app that supports MCP over standard input and output, the command is `rigq.exe mcp`.
 
 Then ask in your own words, such as "queue the test suite for 22:30" or "build, test and package these three projects, one after another". An AI can add a whole list in one step, so its app only has to ask you once.
 
 From a terminal or a script:
 
 ```
-deck add "npm test" --name "Unit tests" --at 22:30
-deck add "npm run e2e" --after 1a2b3c4d --cpu-below 50
-deck add "backup.cmd" --repeat "daily 02:30"
-deck add "npm run render" --group Website --uses gpu --max-memory 4
-deck pause-group Website
-deck list
-deck wait 1a2b3c4d
+rigq add "npm test" --name "Unit tests" --at 22:30
+rigq add "npm run e2e" --after 1a2b3c4d --cpu-below 50
+rigq add "backup.cmd" --repeat "daily 02:30"
+rigq add "npm run render" --group Website --uses gpu --max-memory 4
+rigq pause-group Website
+rigq list
+rigq wait 1a2b3c4d
 ```
 
-`deck help` lists everything. `deck wait` ends with the job's own exit code.
+`rigq help` lists everything. `rigq wait` ends with the job's own exit code.
 
 ### Side by side, or one at a time
 
 - A job that doesn't say what it uses runs by itself, unless you raise *Jobs at once* for its device on the Devices page.
 - Jobs that do say can run beside each other, at most four on one device, as long as none of them uses the same thing.
 - Jobs that share something run in the order of the list.
-- The words are up to you, but only equal words count. `gpu` and `graphics card` are two different things to Task Deck.
+- The words are up to you, but only equal words count. `gpu` and `graphics card` are two different things to RigQueue.
 
 ### Repeating jobs
 
-Use `every 30m`, `every 6h`, `daily 02:30`, `weekdays 09:00` or `mon,thu 18:00`. Task Deck has to be running and the PC awake at that time. If they weren't, the job runs once when they are back. The last ten runs stay in the list. Removing or cancelling the waiting run ends the series.
+Use `every 30m`, `every 6h`, `daily 02:30`, `weekdays 09:00` or `mon,thu 18:00`. RigQueue has to be running and the PC awake at that time. If they weren't, the job runs once when they are back. The last ten runs stay in the list. Removing or cancelling the waiting run ends the series.
 
 ### What keeps this in check
 
 - Jobs run without a second question, because the AI app normally asks before it adds them. If you have told that app never to ask, nothing asks: anything it adds runs.
-- To check every job in Task Deck first, turn on *Ask me in Task Deck before a job they add runs* on the AI apps page. Apps can then only change their own jobs.
+- To check every job in RigQueue first, turn on *Ask me in RigQueue before a job they add runs* on the AI apps page. Apps can then only change their own jobs.
 - Connected apps can see all jobs and their output.
 - Only programs running under your Windows account on this PC can connect. Nothing listens on the network, so the web and phone versions of ChatGPT and Claude can't reach it.
 - One switch on the AI apps page turns all of it off.
 
-Task Deck has to be running for any of this to work. The icon by the clock is enough.
+RigQueue has to be running for any of this to work. The icon by the clock is enough.
 
 ## Build it yourself
 
@@ -98,7 +102,7 @@ dotnet run --project Tests
 
 `dotnet run --project Tests -- 1/4` runs the first of four parts, so that you can run them at the same time. Some tests run commands through Git Bash to stand in for a Linux computer, so they need Git for Windows.
 
-The queue and job output are kept in `%LOCALAPPDATA%\TaskDeck`. Commands are saved there as plain text, so don't put passwords in them. Options: `--data <folder>`, `--theme light|dark`, `--page <name>`.
+The queue and job output are kept in `%LOCALAPPDATA%\RigQueue`. Commands are saved there as plain text, so don't put passwords in them. Options: `--data <folder>`, `--theme light|dark`, `--page <name>`.
 
 GitHub builds and tests every push; the result is under **Actions**. Pushing a tag such as `v1.3.0` also publishes it as a release.
 
@@ -108,7 +112,7 @@ GitHub builds and tests every push; the result is under **Actions**. Pushing a t
 - `Core/Queue` schedules and runs jobs, and talks to devices
 - `Core/Remote` is the connection for other programs: the pipe, the MCP server and the command line
 - `App` is the interface (WPF)
-- `Cli` is `deck.exe`
+- `Cli` is `rigq.exe`
 - `Tests` is a plain console program
 
 ## License

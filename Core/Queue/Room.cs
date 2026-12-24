@@ -1,4 +1,4 @@
-namespace TaskDeck.Core.Queue;
+namespace RigQueue.Core.Queue;
 
 /// <summary>
 /// Decides which jobs may run side by side while going down the queue once. The scheduler and the forecast both use it.

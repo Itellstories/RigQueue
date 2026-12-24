@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
-namespace TaskDeck.Core.Monitoring;
+namespace RigQueue.Core.Monitoring;
 
 public sealed record DiskSample(string Id, string Label, string Model, double Active, double ReadBps, double WriteBps, double ResponseMs);
 public sealed record NetSample(string Id, string Name, string Adapter, double SendBps, double ReceiveBps, long LinkBps, string Address);

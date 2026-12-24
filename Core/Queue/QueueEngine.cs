@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace TaskDeck.Core.Queue;
+namespace RigQueue.Core.Queue;
 
 public sealed record JobSpan(Guid Id, string Name, DateTime Start, DateTime? End, JobState State);
 
@@ -15,7 +15,7 @@ public sealed class QueueEngine : IDisposable
     static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(10);
 
     readonly object _lock = new();
-    readonly DeckState _state;
+    readonly RigState _state;
     readonly Dictionary<Guid, JobRun> _runs = [];
     readonly Dictionary<string, DateTime> _lastStart = [];
     readonly Dictionary<Guid, string> _stoppedBy = [];
@@ -45,15 +45,15 @@ public sealed class QueueEngine : IDisposable
         _scripts = Path.Combine(dataDir, "scripts");
         Directory.CreateDirectory(_logs);
 
-        _state = new DeckState();
+        _state = new RigState();
         if (File.Exists(_file))
         {
-            try { _state = JsonSerializer.Deserialize<DeckState>(File.ReadAllText(_file), Json) ?? new DeckState(); }
+            try { _state = JsonSerializer.Deserialize<RigState>(File.ReadAllText(_file), Json) ?? new RigState(); }
             catch (Exception e) when (e is JsonException or NotSupportedException)
             {
                 var backup = $"{_file}.unreadable-{DateTime.Now:yyyyMMdd-HHmmss}";
                 File.Move(_file, backup);
-                StartupWarning = $"The saved queue couldn't be read, so Task Deck started with an empty one. The old file is kept at {backup}.";
+                StartupWarning = $"The saved queue couldn't be read, so RigQueue started with an empty one. The old file is kept at {backup}.";
             }
         }
         if (_state.Devices.All(d => d.Id != Device.ThisPcId))
@@ -61,7 +61,7 @@ public sealed class QueueEngine : IDisposable
         foreach (var job in _state.Jobs.Where(j => j.IsActive).ToList())
         {
             job.State = JobState.Interrupted;
-            job.Message = "Task Deck closed while this was running.";
+            job.Message = "RigQueue closed while this was running.";
             job.Finished = File.GetLastWriteTime(_file);
             PlanNext(job);
         }
@@ -562,7 +562,7 @@ public sealed class QueueEngine : IDisposable
     {
         RunResult result;
         try { result = run.Execute(); }
-        catch (Exception e) { result = new RunResult(JobState.Failed, null, "Task Deck hit a problem running this: " + e.Message, 0, 0); }
+        catch (Exception e) { result = new RunResult(JobState.Failed, null, "RigQueue hit a problem running this: " + e.Message, 0, 0); }
 
         lock (_lock)
         {

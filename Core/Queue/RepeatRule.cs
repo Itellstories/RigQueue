@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 
-namespace TaskDeck.Core.Queue;
+namespace RigQueue.Core.Queue;
 
 /// <summary>When a job runs again: every so many minutes, or at a time of day on some days of the week. Saved as text such as "daily 02:30".</summary>
 public sealed partial record RepeatRule

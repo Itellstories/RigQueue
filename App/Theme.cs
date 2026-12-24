@@ -2,7 +2,7 @@ using System.Windows;
 using System.Windows.Media;
 using Microsoft.Win32;
 
-namespace TaskDeck;
+namespace RigQueue;
 
 /// <summary>Colours for light and dark, following the Windows setting. Controls themselves use the Windows Fluent theme.</summary>
 public static class Theme

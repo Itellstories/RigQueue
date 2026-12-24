@@ -1,10 +1,10 @@
 using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
-using TaskDeck.Controls;
-using TaskDeck.Core.Monitoring;
+using RigQueue.Controls;
+using RigQueue.Core.Monitoring;
 
-namespace TaskDeck.Pages;
+namespace RigQueue.Pages;
 
 public sealed class ResourceVm(string kind, string id) : Vm
 {

@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
-namespace TaskDeck.Core.Monitoring;
+namespace RigQueue.Core.Monitoring;
 
 // ---------------------------------------------------------------- services
 

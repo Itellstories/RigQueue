@@ -3,11 +3,11 @@ using System.Diagnostics;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
-using TaskDeck.Core.Monitoring;
-using TaskDeck.Core.Queue;
-using TaskDeck.Dialogs;
+using RigQueue.Core.Monitoring;
+using RigQueue.Core.Queue;
+using RigQueue.Dialogs;
 
-namespace TaskDeck.Pages;
+namespace RigQueue.Pages;
 
 public sealed class TargetVm(string id) : Vm
 {
@@ -125,7 +125,7 @@ public partial class DevicesPage : UserControl, IPage
 
     /// <summary>
     /// Opens a visible window where the person confirms the computer's identity and types its password themselves.
-    /// Task Deck never sees the password; afterwards it connects with the key.
+    /// RigQueue never sees the password; afterwards it connects with the key.
     /// </summary>
     void SignIn(object sender, RoutedEventArgs e)
     {
@@ -135,10 +135,10 @@ public partial class DevicesPage : UserControl, IPage
         var script = $$"""
             $target = {{Q(Launching.SshTarget(d))}}; $port = '{{d.Port}}'; $custom = {{Q(d.KeyFile.Trim())}}
             Write-Host "Setting up sign-in to $target" -ForegroundColor Cyan
-            Write-Host "Task Deck signs in with a key instead of a password. This adds your public key to that computer.`n"
+            Write-Host "RigQueue signs in with a key instead of a password. This adds your public key to that computer.`n"
             $key = if ($custom) { $custom } else { Join-Path $HOME '.ssh\id_ed25519' }
             if (-not (Test-Path $key)) {
-              Write-Host "You don't have a key yet, so one is made now. Leave the passphrase empty, or Task Deck can't use it unattended.`n"
+              Write-Host "You don't have a key yet, so one is made now. Leave the passphrase empty, or RigQueue can't use it unattended.`n"
               New-Item -ItemType Directory -Force (Split-Path $key) | Out-Null
               ssh-keygen -t ed25519 -f $key
             }
@@ -152,7 +152,7 @@ public partial class DevicesPage : UserControl, IPage
                 Write-Host "(or to .ssh\authorized_keys in your user folder if your account isn't an administrator):`n`n$pub`n"
               }
             }
-            Write-Host "`nDone. You can close this window; Task Deck tries again by itself." -ForegroundColor Cyan
+            Write-Host "`nDone. You can close this window; RigQueue tries again by itself." -ForegroundColor Cyan
             """;
         App.Try("open the sign-in window", () =>
         {

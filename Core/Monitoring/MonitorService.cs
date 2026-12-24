@@ -1,4 +1,4 @@
-namespace TaskDeck.Core.Monitoring;
+namespace RigQueue.Core.Monitoring;
 
 /// <summary>Samples the PC once a second on its own thread and keeps the recent history for graphs.</summary>
 public sealed class MonitorService : IDisposable

@@ -4,11 +4,11 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using TaskDeck.Controls;
-using TaskDeck.Core.Queue;
-using TaskDeck.Dialogs;
+using RigQueue.Controls;
+using RigQueue.Core.Queue;
+using RigQueue.Dialogs;
 
-namespace TaskDeck.Pages;
+namespace RigQueue.Pages;
 
 public sealed class JobRow(Guid id) : Vm
 {

@@ -1,9 +1,9 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
-using TaskDeck.Core.Queue;
+using RigQueue.Core.Queue;
 
-namespace TaskDeck.Dialogs;
+namespace RigQueue.Dialogs;
 
 public partial class JobDialog : Window
 {
@@ -83,7 +83,7 @@ public partial class JobDialog : Window
         BrowseButton.IsEnabled = d.Kind != DeviceKind.Ssh;
         DeviceHint.Text = d.Kind switch
         {
-            DeviceKind.Attached => $"The command runs on this PC while it has {d.Name} to itself. It can read the device's id from TASKDECK_DEVICE_ID{(d.SerialPort.Length > 0 ? " and its port from TASKDECK_PORT" : "")}.",
+            DeviceKind.Attached => $"The command runs on this PC while it has {d.Name} to itself. It can read the device's id from RIGQUEUE_DEVICE_ID{(d.SerialPort.Length > 0 ? " and its port from RIGQUEUE_PORT" : "")}.",
             DeviceKind.Android => "Commands on this PC get this phone in ANDROID_SERIAL, so adb and Gradle pick it by themselves.",
             DeviceKind.Ssh => "The folder is a path on that computer.",
             _ => ""

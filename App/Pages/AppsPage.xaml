@@ -1,4 +1,4 @@
-<UserControl x:Class="TaskDeck.Pages.AppsPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+<UserControl x:Class="RigQueue.Pages.AppsPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <DockPanel>
     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
       <CheckBox x:Name="Access" DockPanel.Dock="Right" Content="Let programs on this PC use the queue" Checked="AccessChanged" Unchecked="AccessChanged" VerticalAlignment="Center"/>
@@ -8,7 +8,7 @@
       <StackPanel Margin="0,0,8,0">
         <TextBlock Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,10"
                    Text="Claude, Codex and other AI apps on this PC can fill the queue and check on it. Their jobs run back to back like your own."/>
-        <CheckBox x:Name="Approve" Content="Ask me in Task Deck before a job they add runs" Checked="ApproveChanged" Unchecked="ApproveChanged"/>
+        <CheckBox x:Name="Approve" Content="Ask me in RigQueue before a job they add runs" Checked="ApproveChanged" Unchecked="ApproveChanged"/>
         <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,20"
                    Text="Leave this off if the app already asks you first. With it on, each job waits on the Queue page for your approval, and apps can only change their own jobs. A repeating job asks once, for all its runs."/>
 
@@ -33,7 +33,7 @@
 
         <TextBlock Text="Connect an app" Style="{StaticResource Heading}" Margin="0,24,0,4"/>
         <TextBlock x:Name="Missing" Style="{StaticResource Body}" Foreground="{DynamicResource Bad}" TextWrapping="Wrap" Margin="0,2,0,8" Visibility="Collapsed"/>
-        <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,0,0,8" Text="These point to where the app is now. If you move Task Deck to another folder, connect again."/>
+        <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,0,0,8" Text="These point to where the app is now. If you move RigQueue to another folder, connect again."/>
         <Border Background="{DynamicResource Panel}" CornerRadius="6" Padding="16,4">
           <ItemsControl x:Name="Setups" Focusable="False">
             <ItemsControl.ItemTemplate><DataTemplate>

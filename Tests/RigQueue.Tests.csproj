@@ -7,6 +7,6 @@
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Core\TaskDeck.Core.csproj" />
+    <ProjectReference Include="..\Core\RigQueue.Core.csproj" />
   </ItemGroup>
 </Project>

@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 
-namespace TaskDeck.Core.Monitoring;
+namespace RigQueue.Core.Monitoring;
 
 public sealed record ProcessSample
 {
@@ -211,7 +211,7 @@ public sealed class ProcessSampler
 
     public static void End(ProcessSample process)
     {
-        if (IsCritical(process)) throw new InvalidOperationException($"Windows would crash without {process.Name}, so Task Deck won't end it.");
+        if (IsCritical(process)) throw new InvalidOperationException($"Windows would crash without {process.Name}, so RigQueue won't end it.");
         var handle = OpenChecked(process, 1);
         try { if (!TerminateProcess(handle, 1)) throw new Win32Exception(); }
         finally { CloseHandle(handle); }
@@ -219,7 +219,7 @@ public sealed class ProcessSampler
 
     public static void SetSuspended(ProcessSample process, bool suspend)
     {
-        if (IsCritical(process)) throw new InvalidOperationException($"Windows needs {process.Name}, so Task Deck won't suspend it.");
+        if (IsCritical(process)) throw new InvalidOperationException($"Windows needs {process.Name}, so RigQueue won't suspend it.");
         var handle = OpenChecked(process, 0x800);
         try
         {

@@ -2,7 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 
-namespace TaskDeck;
+namespace RigQueue;
 
 /// <summary>A page that is refreshed only while it is on screen.</summary>
 public interface IPage { void Refresh(); }

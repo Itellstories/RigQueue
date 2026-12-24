@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace TaskDeck.Core.Queue;
+namespace RigQueue.Core.Queue;
 
 public enum RemoteSignal { Stop, Pause, Resume }
 
@@ -37,8 +37,8 @@ public static partial class Launching
     {
         var env = new Dictionary<string, string>
         {
-            ["TASKDECK_JOB"] = job.Name,
-            ["TASKDECK_DEVICE"] = device.Name,
+            ["RIGQUEUE_JOB"] = job.Name,
+            ["RIGQUEUE_DEVICE"] = device.Name,
             ["PYTHONUNBUFFERED"] = "1", // so progress shows up as it happens
             ["PYTHONIOENCODING"] = "utf-8"
         };
@@ -58,8 +58,8 @@ public static partial class Launching
                 break;
 
             case DeviceKind.Attached:
-                env["TASKDECK_DEVICE_ID"] = device.HardwareId;
-                if (device.SerialPort.Length > 0) env["TASKDECK_PORT"] = device.SerialPort;
+                env["RIGQUEUE_DEVICE_ID"] = device.HardwareId;
+                if (device.SerialPort.Length > 0) env["RIGQUEUE_PORT"] = device.SerialPort;
                 break;
         }
         return new LaunchPlan(LocalCommand(job, scriptDir, env), job.WorkingDir, env);
@@ -83,8 +83,8 @@ public static partial class Launching
         {
             // cmd picks its output encoding when it starts, so UTF-8 has to be on before the cmd that runs the command.
             // Delayed expansion (!name!) hands the text over untouched: the outer cmd never interprets it.
-            env["TASKDECK_COMMAND"] = command;
-            return $"\"{system}\\cmd.exe\" /d /v:on /s /c \"chcp 65001>nul & \"{system}\\cmd.exe\" /d /v:off /s /c \"!TASKDECK_COMMAND!\"\"";
+            env["RIGQUEUE_COMMAND"] = command;
+            return $"\"{system}\\cmd.exe\" /d /v:on /s /c \"chcp 65001>nul & \"{system}\\cmd.exe\" /d /v:off /s /c \"!RIGQUEUE_COMMAND!\"\"";
         }
         Directory.CreateDirectory(scriptDir);
         var file = Path.Combine(scriptDir, job.Id.ToString("N") + ".cmd");

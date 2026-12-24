@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 
-namespace TaskDeck.Core.Queue;
+namespace RigQueue.Core.Queue;
 
 public sealed record RunResult(JobState State, int? ExitCode, string Message, double CpuSeconds, ulong PeakMemory);
 
@@ -100,7 +100,7 @@ public sealed class JobRun
             if (!pump.Wait(2000)) { process.Kill(); pump.Wait(2000); }
 
             var (cpu, peak) = Usage();
-            var orphan = stopReached ? "" : $" Task Deck couldn't reach {_deviceName} to stop it, so it may still be running there.";
+            var orphan = stopReached ? "" : $" RigQueue couldn't reach {_deviceName} to stop it, so it may still be running there.";
             if (_cancelled) return new RunResult(JobState.Cancelled, null, "You stopped it." + orphan, cpu, peak);
             if (timedOut) return new RunResult(JobState.TimedOut, null, $"Stopped after its {_timeout!.Value.TotalMinutes:0.##}-minute limit." + orphan, cpu, peak);
             if (tooBig) return new RunResult(JobState.Failed, null, $"Stopped because it used more than {_maxMemoryGb:0.##} GB of memory.", cpu, peak);

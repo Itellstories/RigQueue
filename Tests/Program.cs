@@ -1,14 +1,14 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
-using TaskDeck.Core.Monitoring;
-using TaskDeck.Core.Queue;
-using TaskDeck.Core.Remote;
+using RigQueue.Core.Monitoring;
+using RigQueue.Core.Queue;
+using RigQueue.Core.Remote;
 
 // Doubles as a stand-in for ssh.exe: runs the "remote" command through a real shell on this PC, the way sshd would.
 if (args.Length > 0 && args[0] == "-T") return FakeSsh(args);
 
-var root = Path.Combine(Path.GetTempPath(), "taskdeck-tests-" + Guid.NewGuid().ToString("N")[..8]);
+var root = Path.Combine(Path.GetTempPath(), "rigqueue-tests-" + Guid.NewGuid().ToString("N")[..8]);
 Directory.CreateDirectory(root);
 int passed = 0, failed = 0;
 // Give part of a name to run only those tests, or 2/3 to run the second of three equal parts.
@@ -34,7 +34,7 @@ var online = new Dictionary<string, bool>();
 var dirs = 0;
 
 QueueEngine Engine(string? dir = null) =>
-    new(dir ?? Path.Combine(root, "deck" + ++dirs), tools, d => new DeviceStatus(online.GetValueOrDefault(d.Id, true), $"{d.Name} is offline"), _ => load);
+    new(dir ?? Path.Combine(root, "rigq" + ++dirs), tools, d => new DeviceStatus(online.GetValueOrDefault(d.Id, true), $"{d.Name} is offline"), _ => load);
 Job J(string command, Action<Job>? edit = null) { var j = new Job { Name = command.Split('\n')[0], Command = command }; edit?.Invoke(j); return j; }
 Job Get(QueueEngine e, Job j) => e.Jobs().Single(x => x.Id == j.Id);
 string Log(QueueEngine e, Job j) => File.Exists(e.LogPath(j.Id)) ? ReadShared(e.LogPath(j.Id)) : "";
@@ -389,15 +389,15 @@ Test("a long queue is planned quickly", () =>
 
 // ------------------------------------------------------------ AI apps and the command line
 
-(QueueEngine, DeckServer, string) Served()
+(QueueEngine, RigServer, string) Served()
 {
     var dir = Path.Combine(root, "served" + ++dirs);
     var e = Engine(dir);
-    return (e, new DeckServer(dir, e, d => new DeviceStatus(online.GetValueOrDefault(d.Id, true), online.GetValueOrDefault(d.Id, true) ? "" : "offline"), _ => load), dir);
+    return (e, new RigServer(dir, e, d => new DeviceStatus(online.GetValueOrDefault(d.Id, true), online.GetValueOrDefault(d.Id, true) ? "" : "offline"), _ => load), dir);
 }
-JsonObject Ask(string dir, string from, string op, JsonObject? a = null) => DeckLink.Send(dir, from, op, a).GetAwaiter().GetResult();
-string Refused(string dir, string from, string op, JsonObject? a = null) { try { Ask(dir, from, op, a); } catch (DeckException x) { return x.Message; } throw new Exception($"{op} was accepted: {a}"); }
-(int Code, string Out, string Err) Deck(string dir, params string[] a)
+JsonObject Ask(string dir, string from, string op, JsonObject? a = null) => RigLink.Send(dir, from, op, a).GetAwaiter().GetResult();
+string Refused(string dir, string from, string op, JsonObject? a = null) { try { Ask(dir, from, op, a); } catch (RigException x) { return x.Message; } throw new Exception($"{op} was accepted: {a}"); }
+(int Code, string Out, string Err) Rigq(string dir, params string[] a)
 {
     StringWriter o = new(), x = new();
     return (CommandLine.Run([.. a, "--data", dir], TextReader.Null, o, x).GetAwaiter().GetResult(), o.ToString(), x.ToString());
@@ -437,7 +437,7 @@ Test("approval survives a restart, and declining tells the program", () =>
     var (e, server, dir) = Served(); e.ApproveFirst = true;
     var id = Ask(dir, "Codex", "add_job", new() { ["command"] = "echo x" })["id"]!.ToString();
     server.Dispose(); e.Dispose();
-    using var again = Engine(dir); using var server2 = new DeckServer(dir, again, _ => new DeviceStatus(true, ""), _ => load);
+    using var again = Engine(dir); using var server2 = new RigServer(dir, again, _ => new DeviceStatus(true, ""), _ => load);
     Thread.Sleep(900); Check(again.Jobs().Single() is { State: JobState.Queued, NeedsApproval: true }, "it lost its approval flag");
     again.Decline([again.Jobs().Single().Id]);
     var job = Ask(dir, "Codex", "get_job", new() { ["job"] = id });
@@ -472,7 +472,7 @@ Test("bad requests are refused with a reason", () =>
     Same(0, e.Jobs().Count, "nothing should have been added"); e.SetQueuePaused(true);
     for (var i = 0; i < 500; i++) Ask(dir, "x", "add_job", new() { ["command"] = "echo " + i });
     No("at most 500", new() { ["command"] = "one more" });
-    using var raw = new System.IO.Pipes.NamedPipeClientStream(".", DeckLink.Key(dir), System.IO.Pipes.PipeDirection.InOut); raw.Connect(2000);
+    using var raw = new System.IO.Pipes.NamedPipeClientStream(".", RigLink.Key(dir), System.IO.Pipes.PipeDirection.InOut); raw.Connect(2000);
     raw.Write("not json\n"u8); Check(new StreamReader(raw).ReadLine()!.Contains("error"), "garbage"); Ask(dir, "x", "list_devices");
 });
 Test("programs can use groups, uses, repeats and memory limits", () =>
@@ -484,22 +484,22 @@ Test("programs can use groups, uses, repeats and memory limits", () =>
     void No(string expect, JsonObject a, string op = "add_job") { var why = Refused(dir, "x", op, a); Check(why.Contains(expect), $"{a} gave: {why}"); }
     No("isn't a way to repeat", one(""","repeat":"often" """)); No("only works for commands that run on this PC", one(""","device":"nas","max_memory_gb":1""")); No("can't also wait", one($$""","repeat":"every 1h","after_job":"{{added[0]!["id"]}}" """)); No("list of words", one(""","uses":[["a"]]"""));
     No("Job 2 of 2", new() { ["stop_on_failure"] = true, ["jobs"] = new JsonArray(one(""), one(""","repeat":"every 1h" """)) }, "add_jobs"); Same(3, e.Jobs().Count, "nothing more should have been added");
-    e.SetQueuePaused(false); Same(0, Deck(dir, "pause-group", "nowhere").Code == 1 ? 0 : 1, "unknown group");
-    var add = Deck(dir, "add", "echo cli", "--group", "site", "--uses", "a, b", "--max-memory", "1.5", "--at", "+1h"); Same(0, add.Code, add.Err); Same("a b", string.Join(' ', e.Jobs()[^1].Uses), "uses from the command line");
-    Check(Deck(dir, "pause-group", "SITE").Out.StartsWith("Site is paused"), "pause"); Same("Site", e.PausedGroups().Single(), "paused"); Check(Deck(dir, "list", "--group", "Site").Out.Contains("Site is paused"), "reason"); Check(!Deck(dir, "list", "--all", "--group", "Site").Out.Contains("Other"), "filter");
-    Same(0, Deck(dir, "resume-group", "site").Code, "resume"); Same(0, e.PausedGroups().Count, "resumed");
+    e.SetQueuePaused(false); Same(0, Rigq(dir, "pause-group", "nowhere").Code == 1 ? 0 : 1, "unknown group");
+    var add = Rigq(dir, "add", "echo cli", "--group", "site", "--uses", "a, b", "--max-memory", "1.5", "--at", "+1h"); Same(0, add.Code, add.Err); Same("a b", string.Join(' ', e.Jobs()[^1].Uses), "uses from the command line");
+    Check(Rigq(dir, "pause-group", "SITE").Out.StartsWith("Site is paused"), "pause"); Same("Site", e.PausedGroups().Single(), "paused"); Check(Rigq(dir, "list", "--group", "Site").Out.Contains("Site is paused"), "reason"); Check(!Rigq(dir, "list", "--all", "--group", "Site").Out.Contains("Other"), "filter");
+    Same(0, Rigq(dir, "resume-group", "site").Code, "resume"); Same(0, e.PausedGroups().Count, "resumed");
     e.ApproveFirst = true; No("while the approval setting", new() { ["group"] = "Site", ["action"] = "pause" }, "control_group");
 });
 Test("start times", () =>
 {
     var now = new DateTime(2026, 5, 10, 21, 0, 0);
     foreach (var (text, want) in new[] { ("22:30", now.Date.AddHours(22.5)), ("7:05", now.Date.AddDays(1).AddHours(7).AddMinutes(5)), ("+90m", now.AddMinutes(90)), ("+2H", now.AddHours(2)), ("+1.5d", now.AddHours(36)), ("2026-05-12T08:00", new DateTime(2026, 5, 12, 8, 0, 0)), ("2026-05-12 08:00:30", new DateTime(2026, 5, 12, 8, 0, 30)) })
-        Same(want, DeckServer.ReadTime(text, now), text);
+        Same(want, RigServer.ReadTime(text, now), text);
 });
 Test("only this account, on this PC, may connect", () =>
 {
     var (e, server, dir) = Served(); using var _ = e; using var __ = server;
-    using var pipe = new System.IO.Pipes.NamedPipeClientStream(".", DeckLink.Key(dir), System.IO.Pipes.PipeDirection.InOut); pipe.Connect(3000);
+    using var pipe = new System.IO.Pipes.NamedPipeClientStream(".", RigLink.Key(dir), System.IO.Pipes.PipeDirection.InOut); pipe.Connect(3000);
     var rules = System.IO.Pipes.PipesAclExtensions.GetAccessControl(pipe).GetSecurityDescriptorSddlForm(System.Security.AccessControl.AccessControlSections.Access | System.Security.AccessControl.AccessControlSections.Owner);
     using var me = System.Security.Principal.WindowsIdentity.GetCurrent();
     Console.WriteLine("      " + rules.Replace(me.User!.Value, "<me>"));
@@ -508,14 +508,27 @@ Test("only this account, on this PC, may connect", () =>
 Test("command line: add, list, wait, exit code", () =>
 {
     var (e, server, dir) = Served(); using var _ = e; using var __ = server;
-    Same(1, Deck(Path.Combine(root, "nobody"), "list").Code, "exit code with no app"); Check(Deck(Path.Combine(root, "nobody"), "list").Err.Contains("isn't open"), "message with no app");
-    var add = Deck(dir, "add", "echo caf\u00e9 & exit 5", "--name", "t 1", "--at", "+1s"); Same(0, add.Code, add.Err); Check(add.Out.Contains("waiting: t 1"), add.Out);
+    Same(1, Rigq(Path.Combine(root, "nobody"), "list").Code, "exit code with no app"); Check(Rigq(Path.Combine(root, "nobody"), "list").Err.Contains("isn't open"), "message with no app");
+    var add = Rigq(dir, "add", "echo caf\u00e9 & exit 5", "--name", "t 1", "--at", "+1s"); Same(0, add.Code, add.Err); Check(add.Out.Contains("waiting: t 1"), add.Out);
     var id = add.Out[..8]; var job = e.Jobs().Single();
-    Same(Environment.CurrentDirectory, job.WorkingDir, "current folder"); Check(Deck(dir, "list").Out.Contains(id), "list");
-    var wait = Deck(dir, "wait", id); Same(5, wait.Code, "exit code"); Check(wait.Out.Contains("caf\u00e9"), wait.Out);
-    Check(Deck(dir, "add", "npm", "test").Err.Contains("in quotes"), "unquoted command"); Check(Deck(dir, "add", "x", "--nmae", "y").Err.Contains("--nmae"), "misspelled option"); Same(0, Deck(dir, "devices").Code, "devices");
+    Same(Environment.CurrentDirectory, job.WorkingDir, "current folder"); Check(Rigq(dir, "list").Out.Contains(id), "list");
+    var wait = Rigq(dir, "wait", id); Same(5, wait.Code, "exit code"); Check(wait.Out.Contains("caf\u00e9"), wait.Out);
+    Check(Rigq(dir, "add", "npm", "test").Err.Contains("in quotes"), "unquoted command"); Check(Rigq(dir, "add", "x", "--nmae", "y").Err.Contains("--nmae"), "misspelled option"); Same(0, Rigq(dir, "devices").Code, "devices");
     Same(1, e.Jobs().Count, "jobs");
 });
+Test("a Task Deck queue moves over once Task Deck is closed", () =>
+{
+    string old = Path.Combine(root, "TaskDeck"), now = Path.Combine(root, "RigQueue");
+    Check(RigLink.TakeOver(old, now) && !Directory.Exists(now), "nothing to move");
+    Job job = J("echo hi", j => j.Name = "from before"); using (var e = Engine(old)) { e.SetQueuePaused(true); e.Add([job]); }
+    File.WriteAllText(Path.Combine(old, "logs", "a.log"), "output");
+    using (new Mutex(false, RigLink.Key(old, "TaskDeck-"))) Check(!RigLink.TakeOver(old, now) && Directory.Exists(old) && !Directory.Exists(now), "must not move while Task Deck is open");
+    Check(RigLink.TakeOver(old, now) && !Directory.Exists(old) && File.Exists(Path.Combine(now, "logs", "a.log")), "moved");
+    using (var e = Engine(now)) { Same("from before", Get(e, job).Name, "job"); Check(e.QueuePaused, "still paused"); }
+    Directory.CreateDirectory(old); File.WriteAllText(Path.Combine(old, "queue.json"), "{}");
+    Check(RigLink.TakeOver(old, now) && Directory.Exists(old), "an existing RigQueue queue is never replaced");
+});
+
 Test("everything the MCP server needs is read at the start", () =>
 {
     Check(Preload.Everything(typeof(McpServer).Assembly) > 10, "parts"); var late = new List<string>();

@@ -1,11 +1,11 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 
-namespace TaskDeck.Core.Remote;
+namespace RigQueue.Core.Remote;
 
 /// <summary>
 /// A published program keeps its parts in its own file and reads each one when it is first needed. An AI app can keep
-/// deck.exe running for days, and an update replaces that file in the meantime. So read everything at the start.
+/// rigq.exe running for days, and an update replaces that file in the meantime. So read everything at the start.
 /// </summary>
 public static class Preload
 {

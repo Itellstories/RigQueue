@@ -1,9 +1,9 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
-using TaskDeck.Core.Queue;
+using RigQueue.Core.Queue;
 
-namespace TaskDeck.Controls;
+namespace RigQueue.Controls;
 
 public sealed record ChartSeries(string Name, string Brush, IReadOnlyList<double> Values);
 

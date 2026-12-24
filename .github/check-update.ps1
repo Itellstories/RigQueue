@@ -1,12 +1,12 @@
-# Updating Task Deck replaces deck.exe while AI apps still have the old one running. This does the same to a published
-# deck.exe before its first request, and fails if it can't answer any more. It is meant for the build on GitHub: on a PC,
+# Updating RigQueue replaces rigq.exe while AI apps still have the old one running. This does the same to a published
+# rigq.exe before its first request, and fails if it can't answer any more. It is meant for the build on GitHub: on a PC,
 # an antivirus may well object to a running program being replaced.
-param([Parameter(Mandatory)][string]$Deck)
+param([Parameter(Mandatory)][string]$Program)
 $ErrorActionPreference = 'Stop'
-$folder = Join-Path ([IO.Path]::GetTempPath()) ('taskdeck-update-' + [Guid]::NewGuid().ToString('N'))
+$folder = Join-Path ([IO.Path]::GetTempPath()) ('rigqueue-update-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $folder | Out-Null
-$exe = Join-Path $folder 'deck.exe'
-Copy-Item $Deck $exe
+$exe = Join-Path $folder 'rigq.exe'
+Copy-Item $Program $exe
 
 $start = New-Object Diagnostics.ProcessStartInfo $exe, "mcp --data `"$folder`""
 $start.UseShellExecute = $false
@@ -23,7 +23,7 @@ try {
     Move-Item $exe "$exe.old"
     [IO.File]::WriteAllText($exe, 'a different file')
     $answer = Ask '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_devices","arguments":{}}}'
-    # No Task Deck uses this folder, so this is the right answer.
+    # No RigQueue uses this folder, so this is the right answer.
     if ($answer -notmatch 't open\. Open it') { throw "It stopped working: $answer" }
     'It still answers after the file was replaced.'
 }

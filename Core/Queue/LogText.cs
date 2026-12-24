@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace TaskDeck.Core.Queue;
+namespace RigQueue.Core.Queue;
 
 public static partial class LogText
 {

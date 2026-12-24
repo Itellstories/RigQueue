@@ -1,5 +1,5 @@
 using System.Text;
-using TaskDeck.Core.Remote;
+using RigQueue.Core.Remote;
 
 // A console window gets text in Windows' own encoding, everything else UTF-8, whatever code page the PC uses.
 if (!Console.IsOutputRedirected) Console.OutputEncoding = Encoding.Unicode;

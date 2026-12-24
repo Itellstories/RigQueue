@@ -1,15 +1,15 @@
 using System.Text;
 using System.Text.Json.Nodes;
 
-namespace TaskDeck.Core.Remote;
+namespace RigQueue.Core.Remote;
 
-/// <summary>What deck.exe does.</summary>
+/// <summary>What rigq.exe does.</summary>
 public static class CommandLine
 {
     const string Help = """
-        Adds jobs to the Task Deck queue and checks on them. Task Deck has to be open.
+        Adds jobs to the RigQueue queue and checks on them. RigQueue has to be open.
 
-        deck add "<command>" [options]   Add a job and print its id
+        rigq add "<command>" [options]   Add a job and print its id
             --name <text>                What to call it
             --device <name>              Where to run it (default: This PC)
             --shell cmd|powershell|sh    What the command is written for
@@ -27,16 +27,16 @@ public static class CommandLine
             --repeat <when>              every 30m, every 6h, daily 02:30, weekdays 09:00 or mon,thu 18:00
             --wait                       Wait for it to end and show its output
 
-        deck list [--all] [--group <name>]   Unfinished jobs, or all of them
-        deck show <id>                   One job, with the end of its output
-        deck wait <id>                   Wait for a job to end; exits with its exit code
-        deck cancel|pause|resume <id>    Stop, freeze or continue a job
-        deck hold|release <id>           Keep a waiting job from starting, or let it
-        deck again <id>                  Run a finished job again
-        deck pause-group <name>          Start no new jobs from a group
-        deck resume-group <name>         Let them start again
-        deck devices                     The devices that can run jobs
-        deck mcp                         MCP server for AI apps, over standard input and output
+        rigq list [--all] [--group <name>]   Unfinished jobs, or all of them
+        rigq show <id>                   One job, with the end of its output
+        rigq wait <id>                   Wait for a job to end; exits with its exit code
+        rigq cancel|pause|resume <id>    Stop, freeze or continue a job
+        rigq hold|release <id>           Keep a waiting job from starting, or let it
+        rigq again <id>                  Run a finished job again
+        rigq pause-group <name>          Start no new jobs from a group
+        rigq resume-group <name>         Let them start again
+        rigq devices                     The devices that can run jobs
+        rigq mcp                         MCP server for AI apps, over standard input and output
 
         For every command: --json prints JSON, --from <name> says who is asking, --data <folder> picks another queue.
         """;
@@ -54,7 +54,7 @@ public static class CommandLine
         {
             var args = arguments.ToList();
             var from = TakeOption(args, "--from");
-            var data = TakeOption(args, "--data") ?? DeckLink.DefaultDataDir;
+            var data = TakeOption(args, "--data") ?? RigLink.DefaultDataDir;
             if (args.Count == 0 || args[0] is "help" or "--help" or "-h" or "/?") { await output.WriteLineAsync(Help); return 0; }
             var verb = args[0].ToLowerInvariant();
             args.RemoveAt(0);
@@ -62,7 +62,7 @@ public static class CommandLine
 
             var json = args.Remove("--json");
             Task<JsonObject> Ask(string op, JsonObject values, TimeSpan wait = default) => Waiting.Ask(data, from ?? "Command line", op, values, wait);
-            async Task Show(JsonObject result, string text) => await output.WriteLineAsync(json ? DeckLink.Text(result, true) : text);
+            async Task Show(JsonObject result, string text) => await output.WriteLineAsync(json ? RigLink.Text(result, true) : text);
 
             switch (verb)
             {
@@ -72,7 +72,7 @@ public static class CommandLine
                     var values = new JsonObject { ["caller_folder"] = Environment.CurrentDirectory };
                     foreach (var (option, setting) in AddOptions) if (TakeOption(args, option) is { } value) values[setting] = value;
                     if (values["folder"] is { } folder && (values["device"]?.ToString() ?? "This PC").Equals("This PC", StringComparison.OrdinalIgnoreCase)) values["folder"] = Path.GetFullPath(folder.ToString());
-                    values["command"] = Finish(args, 1, "Put the whole command in quotes, like: deck add \"npm test\"")[0];
+                    values["command"] = Finish(args, 1, "Put the whole command in quotes, like: rigq add \"npm test\"")[0];
                     var job = await Ask("add_job", values);
                     if (wait) { await errors.WriteLineAsync(Summary(job)); return await WaitFor(job["id"]!.ToString()); }
                     await Show(job, Summary(job));
@@ -115,26 +115,26 @@ public static class CommandLine
                         (string[])[d!["name"]!.ToString(), d["online"]!.GetValue<bool>() ? "yes" : "no", d["running"]!.ToString(), d["waiting"]!.ToString(), string.Join(", ", d["shells"]!.AsArray())])));
                     return 0;
                 }
-                default: throw new DeckException($"There is no command “{verb}”. Run deck help to see them.");
+                default: throw new RigException($"There is no command “{verb}”. Run rigq help to see them.");
             }
 
             async Task<int> WaitFor(string id)
             {
                 var job = await Ask("get_job", new JsonObject { ["job"] = id, ["output_lines"] = 0 });
-                if (job["status"]!.ToString() == "needs approval") await errors.WriteLineAsync("Approve it in the Task Deck window to let it run.");
+                if (job["status"]!.ToString() == "needs approval") await errors.WriteLineAsync("Approve it in the RigQueue window to let it run.");
                 job = await Ask("get_job", new JsonObject { ["job"] = id, ["output_lines"] = 2000 }, TimeSpan.FromDays(365));
                 await Show(job, Details(job));
                 return job["status"]!.ToString() == "succeeded" ? 0 : job["exit_code"]?.GetValue<int>() is { } code and not 0 ? code : 1;
             }
         }
-        catch (DeckException e) { await errors.WriteLineAsync(e.Message); return 1; }
+        catch (RigException e) { await errors.WriteLineAsync(e.Message); return 1; }
     }
 
     static string? TakeOption(List<string> args, string name)
     {
         var i = args.IndexOf(name);
         if (i < 0) return null;
-        if (i + 1 >= args.Count) throw new DeckException($"{name} needs a value.");
+        if (i + 1 >= args.Count) throw new RigException($"{name} needs a value.");
         var value = args[i + 1];
         args.RemoveRange(i, 2);
         return value;
@@ -143,8 +143,8 @@ public static class CommandLine
     /// <summary>Checks that exactly the expected number of arguments is left.</summary>
     static List<string> Finish(List<string> args, int count, string problem = "")
     {
-        if (args.FirstOrDefault(a => a.StartsWith("--")) is { } unknown) throw new DeckException($"There is no option {unknown} here. Run deck help to see them.");
-        return args.Count == count ? args : throw new DeckException(problem.Length > 0 ? problem : $"“{args[0]}” doesn't belong here. Run deck help to see what does.");
+        if (args.FirstOrDefault(a => a.StartsWith("--")) is { } unknown) throw new RigException($"There is no option {unknown} here. Run rigq help to see them.");
+        return args.Count == count ? args : throw new RigException(problem.Length > 0 ? problem : $"“{args[0]}” doesn't belong here. Run rigq help to see what does.");
     }
 
     static string Summary(JsonNode job) => $"{job["id"]}  {job["status"]}: {job["name"]}" + (job["waiting_for"] is not null && Why(job) is { Length: > 0 } why ? $" ({why})" : "");

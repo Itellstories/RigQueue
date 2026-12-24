@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 
-namespace TaskDeck;
+namespace RigQueue;
 
 /// <summary>The icon by the clock, and the Windows notifications that come from it.</summary>
 public sealed unsafe class TrayIcon : IDisposable
@@ -12,7 +12,7 @@ public sealed unsafe class TrayIcon : IDisposable
     readonly IntPtr _window, _icon;
     readonly HwndSource _source;
     readonly uint _taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
-    string _tip = "Task Deck";
+    string _tip = "RigQueue";
 
     public event Action? Opened, MenuWanted, NoticeClicked;
 

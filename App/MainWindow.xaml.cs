@@ -6,12 +6,12 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
 using System.Windows.Threading;
-using TaskDeck.Controls;
-using TaskDeck.Core.Monitoring;
-using TaskDeck.Core.Queue;
-using TaskDeck.Pages;
+using RigQueue.Controls;
+using RigQueue.Core.Monitoring;
+using RigQueue.Core.Queue;
+using RigQueue.Pages;
 
-namespace TaskDeck;
+namespace RigQueue;
 
 public sealed record NavItem(string Name, string Glyph, Func<UserControl> Create, Thickness Gap);
 
@@ -60,7 +60,7 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(Hide); // a window can't be hidden while it is being closed
             if (p.ToldAboutIcon) return;
             _notified = null;
-            _tray!.Notify("Task Deck is still running", "Your queue keeps going. Click the icon by the clock to open it, or right-click it to quit.", false);
+            _tray!.Notify("RigQueue is still running", "Your queue keeps going. Click the icon by the clock to open it, or right-click it to quit.", false);
             App.Queue.EditPreferences(x => x.ToldAboutIcon = true);
         };
         _tray = new TrayIcon(this);
@@ -77,7 +77,7 @@ public partial class MainWindow : Window
     }
 
     static bool MayStop() => App.Queue.RunningCount is var running && running == 0
-        || App.Ask(running == 1 ? "A job is still running. Closing Task Deck stops it." : $"{running} jobs are still running. Closing Task Deck stops them.");
+        || App.Ask(running == 1 ? "A job is still running. Closing RigQueue stops it." : $"{running} jobs are still running. Closing RigQueue stops them.");
 
     public void Quit()
     {
@@ -89,10 +89,10 @@ public partial class MainWindow : Window
     {
         var menu = new ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint };
         void Item(string label, Action action) { var item = new MenuItem { Header = label }; item.Click += (_, _) => action(); menu.Items.Add(item); }
-        Item("Open Task Deck", BringForward);
+        Item("Open RigQueue", BringForward);
         Item(App.Queue.QueuePaused ? "Resume queue" : "Pause queue", () => App.Queue.SetQueuePaused(!App.Queue.QueuePaused));
         menu.Items.Add(new Separator());
-        Item("Quit Task Deck", Quit);
+        Item("Quit RigQueue", Quit);
         SetForegroundWindow(new WindowInteropHelper(this).Handle); // otherwise the menu stays open when you click elsewhere
         menu.IsOpen = true;
     }
@@ -148,7 +148,7 @@ public partial class MainWindow : Window
         int running = jobs.Count(j => j.IsActive), waiting = jobs.Count(j => j.State == JobState.Queued), toApprove = jobs.Count(j => j.State == JobState.Queued && j.NeedsApproval);
         QueueText.Text = App.Queue.SaveError is { } error ? "The queue can't be saved: " + error
             : (App.Queue.QueuePaused ? "Queue paused, " : "") + (running + waiting == 0 ? "no jobs waiting" : $"{running} running, {waiting} waiting") + (toApprove == 0 ? "" : toApprove == 1 ? ", 1 needs approval" : $", {toApprove} need approval");
-        Title = toApprove == 0 ? "Task Deck" : $"Task Deck ({toApprove} to approve)";
+        Title = toApprove == 0 ? "RigQueue" : $"RigQueue ({toApprove} to approve)";
         if (toApprove > _toApprove && !IsActive)
         {
             FlashWindow(new WindowInteropHelper(this).Handle, true);
@@ -159,7 +159,7 @@ public partial class MainWindow : Window
         Taskbar.ProgressState = _failed ? TaskbarItemProgressState.Error : running > 0 ? TaskbarItemProgressState.Indeterminate : TaskbarItemProgressState.None;
         Taskbar.ProgressValue = _failed ? 1 : 0;
         App.KeepAwake(running > 0);
-        _tray.SetTip(running + waiting == 0 ? "Task Deck" : $"Task Deck: {running} running, {waiting} waiting{(App.Queue.QueuePaused ? ", paused" : "")}");
+        _tray.SetTip(running + waiting == 0 ? "RigQueue" : $"RigQueue: {running} running, {waiting} waiting{(App.Queue.QueuePaused ? ", paused" : "")}");
         if (_went + _wrong > 0 && !App.Queue.HasMoreToDo()) Done();
         if (Showing) (Page.Content as IPage)?.Refresh();
     }

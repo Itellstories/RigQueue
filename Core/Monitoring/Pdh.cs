@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace TaskDeck.Core.Monitoring;
+namespace RigQueue.Core.Monitoring;
 
 /// <summary>Thin wrapper over Windows performance counters (the same source Task Manager uses for most graphs).</summary>
 internal sealed class PdhQuery : IDisposable

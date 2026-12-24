@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace TaskDeck.Core.Queue;
+namespace RigQueue.Core.Queue;
 
 /// <param name="Cpu">Percent of the whole PC.</param>
 /// <param name="Memory">Bytes.</param>

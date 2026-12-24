@@ -1,7 +1,7 @@
 using System.Windows;
-using TaskDeck.Core.Queue;
+using RigQueue.Core.Queue;
 
-namespace TaskDeck.Dialogs;
+namespace RigQueue.Dialogs;
 
 public partial class DeviceDialog : Window
 {
