@@ -10,6 +10,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using RigQueue.Core.Monitoring;
+using RigQueue.Dialogs;
 
 namespace RigQueue.Pages;
 
@@ -83,7 +84,7 @@ public partial class ProcessesPage : UserControl, IPage
     readonly Dictionary<string, ProcessRow> _known = [];
     IReadOnlyList<ProcessSample>? _shown;
     Dictionary<int, string> _services = []; // what each svchost.exe is for
-    DateTime _servicesRead;
+    DateTime _servicesRead, _suggested;
     string _sort = "Cpu";
     bool _descending = true;
 
@@ -93,6 +94,11 @@ public partial class ProcessesPage : UserControl, IPage
         Table.ItemsSource = _rows;
         Table.Columns.First(c => c.SortMemberPath == "Cpu").SortDirection = ListSortDirection.Descending;
         Table.ContextMenu = new ContextMenu();
+        SizeChanged += (_, _) => // a narrow window keeps the title and the buttons, and gives up room from the rest
+        {
+            Search.Width = Math.Clamp(ActualWidth - 520, 70, 210);
+            Count.Visibility = ActualWidth < 860 ? Visibility.Collapsed : Visibility.Visible;
+        };
         Table.ContextMenuOpening += (_, e) => { if (!BuildMenu(Table.ContextMenu)) e.Handled = true; };
     }
 
@@ -105,6 +111,7 @@ public partial class ProcessesPage : UserControl, IPage
         if (ReferenceEquals(processes, _shown) || processes.Count == 0 || Table.ContextMenu?.IsOpen == true) return;
         _shown = processes;
         ReadServices(processes);
+        CountSuggestions(processes);
         var jobs = App.Queue.JobByProcess();
         var memory = App.Monitor.Latest?.MemTotal ?? 1;
         var live = new HashSet<string>();
@@ -140,6 +147,21 @@ public partial class ProcessesPage : UserControl, IPage
         foreach (var key in _known.Keys.Where(k => !live.Contains(k)).ToList()) _known.Remove(key);
         _rows.Sync(wanted);
         Count.Text = text.Length > 0 ? $"{visible.Count()} of {processes.Count}" : $"{processes.Count} running, {processes.Count(p => p.IsApp)} with a window";
+    }
+
+    async void CountSuggestions(IReadOnlyList<ProcessSample> processes)
+    {
+        if (DateTime.UtcNow - _suggested < TimeSpan.FromSeconds(10)) return;
+        _suggested = DateTime.UtcNow;
+        var jobs = App.Queue.JobByProcess();
+        var count = await Task.Run(() => EndSuggestions.Find(processes, jobs).Count);
+        SuggestButton.Content = count == 0 ? "Suggestions" : $"Suggestions ({count})";
+    }
+
+    void Suggest(object sender, RoutedEventArgs e)
+    {
+        new SuggestionsDialog(EndSuggestions.Find(App.Monitor.Processes, App.Queue.JobByProcess())) { Owner = Window.GetWindow(this) }.ShowDialog();
+        _suggested = default;
     }
 
     async void ReadServices(IReadOnlyList<ProcessSample> processes)
@@ -239,18 +261,20 @@ public partial class ProcessesPage : UserControl, IPage
     {
         if (targets.Any(p => p.Pid == Environment.ProcessId)) { App.Tell("That's RigQueue itself. Close its window instead."); return; }
         if (!App.Ask($"End {name}?{(targets.Count > 1 && !name.Contains('(') ? $" That's {targets.Count} processes." : "")} Unsaved work in it will be lost.")) return;
-        App.Try($"end {name}", () =>
-        {
-            Exception? first = null;
-            var alive = App.Monitor.Processes.Select(p => p.Key).ToHashSet();
-            foreach (var p in targets)
-                try { ProcessSampler.End(p); }
-                catch (Exception e) when (e is Win32Exception or InvalidOperationException)
-                {
-                    if (e is not Win32Exception { NativeErrorCode: 87 } && alive.Contains(p.Key)) first ??= e; // 87: it ended along with its parent
-                }
-            if (first is not null) throw first;
-        });
+        App.Try($"end {name}", () => EndAll(targets));
+    }
+
+    internal static void EndAll(List<ProcessSample> targets)
+    {
+        Exception? first = null;
+        var alive = App.Monitor.Processes.Select(p => p.Key).ToHashSet();
+        foreach (var p in targets)
+            try { ProcessSampler.End(p); }
+            catch (Exception e) when (e is Win32Exception or InvalidOperationException)
+            {
+                if (e is not Win32Exception { NativeErrorCode: 87 } && alive.Contains(p.Key)) first ??= e; // 87: it ended along with its parent
+            }
+        if (first is not null) throw first;
     }
 }
 

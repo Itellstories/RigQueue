@@ -27,6 +27,16 @@ public sealed record SystemSample
     public ulong Cached { get; init; }
     public ulong PagedPool { get; init; }
     public ulong NonPagedPool { get; init; }
+
+    // What the memory in use is made of. The four parts add up to MemUsed.
+    /// <summary>Memory each process has to itself, added up: the same figures as the process list.</summary>
+    public ulong ProgramMemory { get; init; }
+    /// <summary>The parts of the Windows kernel and its drivers that are in memory now.</summary>
+    public ulong WindowsMemory { get; init; }
+    /// <summary>Files Windows is working with, and changes waiting to be written to disk.</summary>
+    public ulong FileMemory { get; init; }
+    /// <summary>The rest. Windows has no total for memory that programs share or that drivers lock.</summary>
+    public ulong OtherMemory => MemUsed - Math.Min(MemUsed, ProgramMemory + WindowsMemory + FileMemory);
     public int Processes { get; init; }
     public int Threads { get; init; }
     public int Handles { get; init; }
@@ -46,6 +56,7 @@ public sealed partial class SystemSampler : IDisposable
 {
     readonly PdhQuery _pdh = new();
     readonly IntPtr _cpu, _freq, _perf, _idle, _read, _write, _latency, _gpu, _gpuMem, _gpuShared, _gpuProcMem;
+    readonly IntPtr[] _windowsMem, _fileMem;
     readonly List<GpuAdapter> _adapters = GpuAdapters.List();
     readonly Nvml _nvml = new();
     readonly Dictionary<string, (long Sent, long Received, DateTime At)> _netLast = [];
@@ -69,6 +80,9 @@ public sealed partial class SystemSampler : IDisposable
         _gpuMem = _pdh.Add(@"\GPU Adapter Memory(*)\Dedicated Usage");
         _gpuShared = _pdh.Add(@"\GPU Adapter Memory(*)\Shared Usage");
         _gpuProcMem = _pdh.Add(@"\GPU Process Memory(*)\Dedicated Usage");
+        // Pool Paged Bytes would count parts that were moved to disk, so this uses the resident figures.
+        _windowsMem = [_pdh.Add(@"\Memory\Pool Nonpaged Bytes"), _pdh.Add(@"\Memory\Pool Paged Resident Bytes"), _pdh.Add(@"\Memory\System Code Resident Bytes"), _pdh.Add(@"\Memory\System Driver Resident Bytes")];
+        _fileMem = [_pdh.Add(@"\Memory\System Cache Resident Bytes"), _pdh.Add(@"\Memory\Modified Page List Bytes")];
         _pdh.Collect(); // rates need two readings
     }
 
@@ -103,6 +117,8 @@ public sealed partial class SystemSampler : IDisposable
             Cached = pi.SystemCache * page,
             PagedPool = pi.KernelPaged * page,
             NonPagedPool = pi.KernelNonpaged * page,
+            WindowsMemory = (ulong)_windowsMem.Sum(_pdh.ReadOne),
+            FileMemory = (ulong)_fileMem.Sum(_pdh.ReadOne),
             Processes = (int)pi.ProcessCount,
             Threads = (int)pi.ThreadCount,
             Handles = (int)pi.HandleCount,

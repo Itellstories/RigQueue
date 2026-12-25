@@ -36,7 +36,7 @@
       </ListBox>
 
       <Grid Grid.Column="1">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <DockPanel Margin="0,0,0,8">
           <TextBlock x:Name="Hardware" DockPanel.Dock="Right" Style="{StaticResource Body}" VerticalAlignment="Bottom"/>
           <TextBlock x:Name="Heading" Style="{StaticResource Heading}" FontSize="17"/>
@@ -50,7 +50,23 @@
             <c:LineChart x:Name="Second" AutomationProperties.Name="Second graph"/>
           </DockPanel>
         </Grid>
-        <ItemsControl x:Name="Facts" Grid.Row="2" Margin="0,14,0,0" Focusable="False">
+        <StackPanel x:Name="PartsPanel" Grid.Row="2" Margin="0,14,0,0">
+          <TextBlock x:Name="PartsTitle" Style="{StaticResource Dim}" Margin="0,0,0,5"/>
+          <Grid x:Name="PartsBar" Height="14"/>
+          <ItemsControl x:Name="Parts" Margin="0,8,0,0" Focusable="False">
+            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate><DataTemplate>
+              <StackPanel Margin="0,0,12,0" Background="Transparent" ToolTip="{Binding Tip}">
+                <DockPanel>
+                  <Border Width="9" Height="9" CornerRadius="2" Margin="0,1,6,0" Background="{Binding Fill}"/>
+                  <TextBlock Text="{Binding Name}" Style="{StaticResource Dim}" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+                <TextBlock Text="{Binding Text}" Style="{StaticResource Body}" FontSize="16" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+            </DataTemplate></ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+        <ItemsControl x:Name="Facts" Grid.Row="3" Margin="0,14,0,0" Focusable="False">
           <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate><DataTemplate>
             <StackPanel Margin="0,0,12,12">

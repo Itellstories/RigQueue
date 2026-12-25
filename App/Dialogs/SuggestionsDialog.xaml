@@ -1,0 +1,39 @@
+<Window x:Class="RigQueue.Dialogs.SuggestionsDialog" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Programs you could end" Width="600" SizeToContent="Height" MaxHeight="720" ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="{DynamicResource Plane}">
+  <Window.Resources>
+    <DataTemplate x:Key="Row">
+      <CheckBox IsChecked="{Binding Chosen}" Checked="Counted" Unchecked="Counted" Margin="0,0,0,12" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" AutomationProperties.Name="{Binding Name}">
+        <DockPanel Width="500" Margin="4,0,0,0">
+          <Image Source="{Binding Icon}" Width="16" Height="16" Margin="0,2,10,0" VerticalAlignment="Top"/>
+          <TextBlock DockPanel.Dock="Right" Text="{Binding Memory}" Style="{StaticResource Body}" Margin="12,0,0,0"/>
+          <StackPanel>
+            <TextBlock Text="{Binding Name}" Style="{StaticResource Body}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}"/>
+            <TextBlock Text="{Binding Reason}" Style="{StaticResource Dim}" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding Facts}" Style="{StaticResource Dim}" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding Command}" Style="{StaticResource Dim}" FontFamily="{StaticResource LogFont}" FontSize="11" TextTrimming="CharacterEllipsis" ToolTip="{Binding FullCommand}" Visibility="{Binding CommandVisibility}"/>
+          </StackPanel>
+        </DockPanel>
+      </CheckBox>
+    </DataTemplate>
+  </Window.Resources>
+  <DockPanel Margin="22,18,22,20">
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+      <Button Content="Close" IsCancel="True" Margin="0,0,8,0"/>
+      <Button x:Name="EndButton" Content="End selected" Click="End" Style="{DynamicResource AccentButtonStyle}"/>
+    </StackPanel>
+    <TextBlock x:Name="Note" DockPanel.Dock="Bottom" Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,8,0,0" Text="They are closed at once, so anything unsaved in them is lost."/>
+    <TextBlock x:Name="Intro" DockPanel.Dock="Top" Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+      <StackPanel>
+        <StackPanel x:Name="SafePanel">
+          <TextBlock Text="Not needed right now" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
+          <ItemsControl x:Name="SafeList" ItemTemplate="{StaticResource Row}" Focusable="False"/>
+        </StackPanel>
+        <StackPanel x:Name="CheckPanel">
+          <TextBlock Text="End only if you don't need them" Style="{StaticResource Heading}" Margin="0,4,0,8"/>
+          <ItemsControl x:Name="CheckList" ItemTemplate="{StaticResource Row}" Focusable="False"/>
+        </StackPanel>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

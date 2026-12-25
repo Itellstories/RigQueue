@@ -36,7 +36,9 @@ Made for one PC that several AI coding apps share. Claude Code, Codex and other 
 
 **Monitoring**
 - CPU (each thread too), memory, disks, network and GPU, with up to 15 minutes of history. The graphs mark when each job ran.
+- What the memory in use is made of: programs, Windows and drivers, files, and what programs share. That is why the process list never adds up to the total.
 - Processes, startup apps, users and services, with the usual actions. Each process shows which job started it.
+- *Suggestions* on the Processes page lists background programs you could end to free memory, such as build helpers left behind by a build, and says what each one is for. Nothing is ended until you choose it. Programs that are in use, or that belong to a running job, Windows, security software or drivers, are never listed.
 
 Not included: Task Manager's App history page, and network use per process, which Windows only gives to administrators.
 

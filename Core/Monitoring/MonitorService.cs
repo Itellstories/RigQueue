@@ -39,6 +39,7 @@ public sealed class MonitorService : IDisposable
             {
                 var sample = system.Sample();
                 var list = processes.Sample(system.GpuByProcess);
+                sample = sample with { ProgramMemory = list.Aggregate(0UL, (sum, p) => sum + p.Memory) };
                 lock (_lock)
                 {
                     if (_history.Count >= HistoryLength) _history.RemoveAt(0);

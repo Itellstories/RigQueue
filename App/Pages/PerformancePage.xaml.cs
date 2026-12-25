@@ -18,6 +18,12 @@ public sealed class ResourceVm(string kind, string id) : Vm
 
 public partial class PerformancePage : UserControl, IPage
 {
+    sealed record MemoryPart(string Name, ulong Bytes, string Brush, string Tip)
+    {
+        public string Text => Format.Bytes(Bytes);
+        public System.Windows.Media.Brush Fill => Theme.Brush(Brush);
+    }
+
     sealed record SpanChoice(string Label, TimeSpan Span) { public override string ToString() => Label; }
 
     readonly ObservableCollection<ResourceVm> _items = [];
@@ -97,6 +103,7 @@ public partial class PerformancePage : UserControl, IPage
                 Graph(Main, now.MemTotal, v => Format.Bytes(v), true, ("In use", "Memory", s => s.MemUsed));
                 Fact("In use", Format.Bytes(now.MemUsed)); Fact("Available", Format.Bytes(now.MemAvailable)); Fact("Committed", $"{Format.Bytes(now.Committed)} of {Format.Bytes(now.CommitLimit)}"); Fact("Cached", Format.Bytes(now.Cached));
                 Fact("Paged pool", Format.Bytes(now.PagedPool)); Fact("Non-paged pool", Format.Bytes(now.NonPagedPool));
+                ShowParts(now);
                 break;
             case "Disk" when now.Disks.FirstOrDefault(d => d.Id == item.Id) is { } disk:
                 DiskSample? D(SystemSample s) => s.Disks.FirstOrDefault(d => d.Id == item.Id);
@@ -125,6 +132,7 @@ public partial class PerformancePage : UserControl, IPage
                     Fact(engine switch { "Compute_0" => "Compute", "VideoDecode" => "Video decode", "VideoEncode" => "Video encode", _ => engine }, Pct(usage));
                 break;
         }
+        PartsPanel.Visibility = item.Kind == "Memory" ? Visibility.Visible : Visibility.Collapsed;
         CoresBox.Visibility = item.Kind == "Cpu" ? Visibility.Visible : Visibility.Collapsed;
         Main.Visibility = perCore ? Visibility.Collapsed : Visibility.Visible;
         Cores.Visibility = perCore ? Visibility.Visible : Visibility.Collapsed;
@@ -132,6 +140,28 @@ public partial class PerformancePage : UserControl, IPage
         SecondRow.Height = second is null ? new GridLength(0) : new GridLength(0.6, GridUnitType.Star);
         SecondTitle.Text = second ?? "";
         Facts.ItemsSource = facts;
+    }
+
+    void ShowParts(SystemSample now)
+    {
+        MemoryPart[] parts =
+        [
+            new("Programs", now.ProgramMemory, "Memory", "Memory each program has to itself. It is the Memory column on the Processes page, added up."),
+            new("Windows and drivers", now.WindowsMemory, "MemoryDeep", "Memory the core of Windows and its drivers use for themselves."),
+            new("Files", now.FileMemory, "MemoryPale", "Files Windows is working with, and changes waiting to be written to disk. Most of the Cached figure below isn't in here, because Windows gives that memory up as soon as a program needs it."),
+            new("Shared and other", now.OtherMemory, "Quiet", "What is left. It is mostly memory that several programs share, which would be counted many times if it were added to each of them, and memory held by drivers such as the graphics driver. Windows doesn't say how much is which."),
+        ];
+        PartsTitle.Text = $"What the {Format.Bytes(now.MemUsed)} in use is made of";
+        PartsBar.ColumnDefinitions.Clear();
+        PartsBar.Children.Clear();
+        foreach (var part in parts)
+        {
+            var block = new Border { Background = part.Fill, CornerRadius = new CornerRadius(2), Margin = new Thickness(PartsBar.Children.Count == 0 ? 0 : 2, 0, 0, 0), ToolTip = $"{part.Name}: {part.Text}" };
+            Grid.SetColumn(block, PartsBar.Children.Count);
+            PartsBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(part.Bytes, GridUnitType.Star), MinWidth = 4 });
+            PartsBar.Children.Add(block);
+        }
+        Parts.ItemsSource = parts;
     }
 
     void ShowCores(SystemSample now, List<SystemSample> history, List<DateTime> times, TimeSpan span)

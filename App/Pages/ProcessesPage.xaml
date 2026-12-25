@@ -8,6 +8,7 @@
         <CheckBox x:Name="GroupBox" Content="Group by app" IsChecked="True" Click="ViewChanged" VerticalAlignment="Center" Margin="0,0,14,0"/>
         <TextBlock Text="Find" Style="{StaticResource Dim}" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <TextBox x:Name="Search" Width="210" TextChanged="ViewChanged" Margin="0,0,8,0" AutomationProperties.Name="Find a process" ToolTip="Name, process id, user or job"/>
+        <Button x:Name="SuggestButton" Content="Suggestions" Click="Suggest" Margin="0,0,8,0" ToolTip="Background programs you could end to free memory"/>
         <Button x:Name="EndButton" Content="End task" Click="EndTask" IsEnabled="False"/>
       </StackPanel>
       <TextBlock Text="Processes" Style="{StaticResource Title}"/>

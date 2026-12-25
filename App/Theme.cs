@@ -15,6 +15,7 @@ public static class Theme
         ["Ink"] = ("#191919", "#EFEFEF"), ["InkDim"] = ("#5F5F5F", "#A3A3A3"),
         ["Hover"] = ("#0D000000", "#12FFFFFF"), ["Selected"] = ("#1A000000", "#22FFFFFF"),
         ["Cpu"] = ("#257DE0", "#338CED"), ["Gpu"] = ("#F47230", "#E76624"), ["Memory"] = ("#00B894", "#00A888"),
+        ["MemoryDeep"] = ("#00705B", "#007766"), ["MemoryPale"] = ("#86DDCB", "#7FE0CD"),
         ["Disk"] = ("#F2A600", "#D28E05"), ["Network"] = ("#EE7FAC", "#E24D8B"), ["Second"] = ("#6A4CE2", "#9887EF"),
         ["Good"] = ("#0AAC23", "#0AAC23"), ["Warn"] = ("#C98A00", "#FBB315"), ["Bad"] = ("#DC3C3D", "#EB6263"), ["Quiet"] = ("#8A8A8A", "#8A8A8A"),
         ["Block"] = ("#CCE3FD", "#0F4A96"), ["BlockFill"] = ("#9DC8F7", "#1757AC"), ["BlockIdle"] = ("#E6E6E6", "#383838"),

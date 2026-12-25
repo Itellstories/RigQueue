@@ -576,6 +576,19 @@ Test("system readings are plausible", () =>
     Same(Environment.ProcessorCount, s.Cores.Length, "per-thread readings"); Check(s.CpuGhz is > 0.3 and < 7, "clock"); Check(s.Disks.Count > 0 && s.Disks.All(d => d.Model.Length > 0), "disks");
     Check(m.LastError is null, m.LastError ?? "");
 });
+Test("the parts of the memory in use add up", () =>
+{
+    var made = new SystemSample { MemTotal = 1000, MemAvailable = 200, ProgramMemory = 500, WindowsMemory = 100, FileMemory = 50 };
+    Same(150UL, made.OtherMemory, "what is left"); Same(0UL, (made with { ProgramMemory = 900 }).OtherMemory, "parts read a moment later can come to more than the total");
+    using var m = new MonitorService();
+    Until(() => m.History(TimeSpan.FromMinutes(1)).Count >= 2, "samples");
+    var s = m.Latest!;
+    Console.WriteLine($"      {s.MemUsed / 1e9:0.0} GB in use: programs {s.ProgramMemory / 1e9:0.0}, Windows {s.WindowsMemory / 1e9:0.0}, files {s.FileMemory / 1e9:0.0}, other {s.OtherMemory / 1e9:0.0}");
+    Check(s.ProgramMemory > 0 && s.FileMemory > 0, "every part should have a reading");
+    Check(s.WindowsMemory > s.NonPagedPool * 0.9 && s.WindowsMemory < s.MemUsed / 2, $"Windows {s.WindowsMemory}, non-paged pool {s.NonPagedPool}");
+    var sum = s.ProgramMemory + s.WindowsMemory + s.FileMemory + s.OtherMemory;
+    Check(sum >= s.MemUsed && sum < s.MemUsed * 1.03, $"the parts come to {sum}, in use is {s.MemUsed}");
+});
 Test("process list matches Windows, and CPU use is attributed correctly", () =>
 {
     using var burn = Process.Start(new ProcessStartInfo("powershell", "-NoProfile -Command while($true){}") { CreateNoWindow = true, UseShellExecute = false })!;
@@ -591,11 +604,58 @@ Test("process list matches Windows, and CPU use is attributed correctly", () =>
         var thread = 100.0 / Environment.ProcessorCount; Check(hot.Cpu > thread * 0.6 && hot.Cpu < thread * 1.4, $"cpu {hot.Cpu}, one thread is {thread}");
         Check(list.Count(p => p.Path.Length > 0) > list.Count * 0.9, "most processes should have a path");
         Check(hot.Memory > 0 && hot.Memory <= (ulong)burn.WorkingSet64 * 11 / 10, $"memory {hot.Memory} vs working set {burn.WorkingSet64}");
+        Check(Math.Abs((long)hot.Reserved - burn.PrivateMemorySize64) < 20 << 20, $"reserved {hot.Reserved}, Windows says {burn.PrivateMemorySize64}");
         Check(!list.All(p => p.Suspended), "suspended flag"); ProcessSampler.End(hot); Check(burn.WaitForExit(3000), "end process");
         try { ProcessSampler.End(hot with { CreateTime = 1 }); Check(false, "a stale process entry was accepted"); } catch (Exception x) when (x is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         Check(ProcessSampler.IsCritical(list.First(p => p.Pid == 4)), "System must count as critical");
     }
     finally { if (!burn.HasExited) burn.Kill(); }
+});
+Test("suggestions: only quiet programs that nothing else needs", () =>
+{
+    const string me = "me";
+    ProcessSample P(int pid, string name, int parent = 4, string? path = null, ulong mb = 100, double quiet = 20, bool window = false, string user = me, long created = 0) => new()
+    {
+        Pid = pid, ParentPid = parent, CreateTime = created == 0 ? pid : created, Name = name, Description = name, Path = path ?? $@"C:\Tools\{name}", User = user, SessionId = 1, IsApp = window, WindowTitle = "",
+        Suspended = false, Cpu = 0, Memory = 0, Reserved = mb << 20, IoBps = 0, Gpu = 0, GpuMemory = 0, Threads = 1, Handles = 1, Idle = TimeSpan.FromMinutes(quiet)
+    };
+    var jobs = new Dictionary<int, string>(); var ports = new HashSet<int>(); var commands = new Dictionary<int, string>();
+    List<EndSuggestion> Find(params ProcessSample[] list) => EndSuggestions.Find([P(4, "System", 0, user: ""), .. list], jobs, me, pid => commands.GetValueOrDefault(pid, ""), ports);
+    void None(string why, params ProcessSample[] list) { var got = Find(list); Check(got.Count == 0, $"{why}: suggested {string.Join(", ", got.Select(s => s.Name))}"); }
+
+    var build = Find(P(10, "MSBuild.exe", 900), P(11, "MSBuild.exe", 900), P(12, "conhost.exe", 10, @"C:\Windows\System32\conhost.exe", 5)).Single();
+    Check(build.Safe && build.Name == ".NET build helper" && build.Processes.Count == 3 && build.Reserved == 205UL << 20, "copies of a build helper are one suggestion, with what they started");
+    Same(39UL << 20, Find(P(13, "MSBuild.exe", mb: 13), P(14, "MSBuild.exe", mb: 13), P(15, "MSBuild.exe", mb: 13)).Single().Reserved, "many small helpers count together");
+    commands[20] = "dotnet exec VBCSCompiler.dll"; Check(Find(P(20, "dotnet.exe")).Single().Safe, "a build server run by dotnet");
+    commands[20] = "dotnet run my-server.dll"; Check(!Find(P(20, "dotnet.exe")).Single().Safe, "any other dotnet program is not known to be safe");
+    foreach (var (line, rest) in new[] { ("\"C:\\a b\\x.exe\" run.py -v", "run.py -v"), ("x.exe run.py", "run.py"), ("x.exe", ""), ("\"C:\\a b\\x.exe\"", ""), ("", "") }) Same(rest, build with { Detail = line } is var b ? b.Arguments : "", "arguments of " + line);
+    var chat = Find(P(30, "Discord.exe"), P(31, "Discord.exe", 30)).Single(); Check(!chat.Safe && chat.Processes[0].Pid == 30 && chat.Processes.Count == 2, "a chat app is the person's choice, main process first");
+    Same(false, Find(P(40, "Unheard of.exe"), P(41, "conhost.exe", 40, @"C:\Windows\System32\conhost.exe", 5)).Single().Safe, "a program nobody knows is never recommended");
+
+    None("quiet too short", P(10, "MSBuild.exe", quiet: 5)); None("small", P(10, "MSBuild.exe", mb: 5)); None("someone else's", P(10, "MSBuild.exe", user: "")); None("has a window", P(30, "Discord.exe", window: true));
+    None("a part has a window", P(30, "steam.exe"), P(31, "game.exe", 30, window: true)); None("a part is busy", P(30, "steam.exe"), P(31, "game.exe", 30, quiet: 0));
+    None("belongs to an open app", P(50, "Editor.exe", window: true), P(51, "cmd.exe", 50, @"C:\Windows\System32\cmd.exe"), P(52, "MSBuild.exe", 51));
+    None("an AI app with the queue open", P(60, "agent.exe"), P(61, "rigq.exe", 60, mb: 5)); None("RigQueue", P(62, "RigQueue.exe")); None("part of Windows", P(63, "thing.exe", path: Environment.GetFolderPath(Environment.SpecialFolder.Windows) + @"\thing.exe"));
+    None("a waiting script", P(64, "bash.exe"), P(65, "python.exe", 64)); None("security", P(66, "ui.exe", path: @"C:\Program Files\Norton\ui.exe"));
+    jobs[70] = "Render"; None("a running job", P(70, "MSBuild.exe")); ports.Add(71); None("a server", P(71, "node.exe"));
+    Same(1, Find(P(80, "Editor.exe", window: true, created: 500), P(81, "MSBuild.exe", 80, created: 100)).Count, "a parent newer than its child only has a reused id");
+});
+Test("quiet and busy programs are told apart", () =>
+{
+    ProcessSampler.Activity Run(int seconds, Func<int, double> thread, double io = 0) { var a = new ProcessSampler.Activity(); for (var i = 0; i < seconds; i++) a.Add(1, thread(i), io, 0); return a; }
+    Same(600.0, Run(600, _ => 0.1).Idle.TotalSeconds, "a sleeping program"); Same(TimeSpan.Zero, Run(600, _ => 5).Idle, "steady light work, such as playing music");
+    Check(Run(600, i => i == 300 ? 60 : 0).Idle.TotalSeconds == 600, "one short blip"); Check(Run(600, i => i is > 300 and < 330 ? 100 : 0).Idle.TotalSeconds < 300, "real work starts the count again");
+    Same(TimeSpan.Zero, Run(600, _ => 0, 1e6).Idle, "copying files"); var slept = new ProcessSampler.Activity(); slept.Add(28800, 0, 0, 0); Check(slept.Idle.TotalSeconds <= 5, "hours of sleep are not hours of quiet");
+});
+Test("suggestions on this PC leave open windows and this program alone", () =>
+{
+    Check(ProcessSampler.CommandLine(Environment.ProcessId).Contains("RigQueue.Tests", StringComparison.OrdinalIgnoreCase), "command line: " + ProcessSampler.CommandLine(Environment.ProcessId)); Same("", ProcessSampler.CommandLine(4), "a command line Windows keeps to itself");
+    var sampler = new ProcessSampler(); sampler.Sample([]); var all = sampler.Sample([]);
+    Same(0, EndSuggestions.Find(all, []).Count, "nothing is suggested before it was watched");
+    var quiet = all.Select(p => p with { Idle = TimeSpan.FromHours(1) }).ToList(); // as if nothing here had moved for an hour
+    var found = EndSuggestions.Find(quiet, []);
+    foreach (var s in found) Console.WriteLine($"      {(s.Safe ? "safe " : "check")} {s.Name}, {s.Processes.Count} processes, {s.Reserved >> 20} MB");
+    var ids = found.SelectMany(s => s.Processes).ToList(); Check(ids.All(p => !p.IsApp && p.Pid != Environment.ProcessId && p.User.Equals(Environment.UserName, StringComparison.OrdinalIgnoreCase)), "a program in use was suggested"); Same(ids.Count, ids.Distinct().Count(), "listed once");
 });
 Test("services, startup apps, users and attached devices", () =>
 {

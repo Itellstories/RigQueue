@@ -21,11 +21,15 @@ public sealed record ProcessSample
     public required bool Suspended { get; init; }
     public required double Cpu { get; init; }
     public required ulong Memory { get; init; }
+    /// <summary>Memory it has asked for, including what Windows compressed or moved to disk because it was idle.</summary>
+    public ulong Reserved { get; init; }
     public required double IoBps { get; init; }
     public required double Gpu { get; init; }
     public required ulong GpuMemory { get; init; }
     public required int Threads { get; init; }
     public required int Handles { get; init; }
+    /// <summary>How long RigQueue has seen it do next to nothing. Time the PC was asleep doesn't count.</summary>
+    public TimeSpan Idle { get; init; }
     public (int, long) Key => (Pid, CreateTime);
 }
 
@@ -34,9 +38,28 @@ public sealed class ProcessSampler
 {
     sealed record Details(string Path, string Description, string User);
 
+    /// <summary>Tells quiet from busy by the average of about a minute, so a short blip doesn't count and steady light work does.</summary>
+    public sealed class Activity
+    {
+        double _thread, _io, _gpu;
+        public TimeSpan Idle { get; private set; }
+
+        /// <param name="thread">Percent of one processor thread.</param>
+        public TimeSpan Add(double seconds, double thread, double ioBps, double gpu)
+        {
+            seconds = Math.Clamp(seconds, 0, 5); // a long gap means the PC slept
+            var weight = 1 - Math.Exp(-seconds / 60);
+            _thread += (thread - _thread) * weight;
+            _io += (ioBps - _io) * weight;
+            _gpu += (gpu - _gpu) * weight;
+            return Idle = _thread >= 2 || _io >= 50_000 || _gpu >= 1 ? TimeSpan.Zero : Idle + TimeSpan.FromSeconds(seconds);
+        }
+    }
+
     readonly Dictionary<(int, long), (long Cpu, long Io)> _last = [];
     readonly Dictionary<(int, long), Details> _details = [];
     readonly Dictionary<string, string> _descriptions = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<(int, long), Activity> _activity = [];
     long _lastTicks;
     byte[] _buffer = new byte[1 << 20];
 
@@ -81,14 +104,16 @@ public sealed class ProcessSampler
                     if (!_details.TryGetValue(key, out var d)) _details[key] = d = ReadDetails(pid, name);
                     var g = gpu.GetValueOrDefault(pid);
                     windows.TryGetValue(pid, out var title);
+                    if (!_activity.TryGetValue(key, out var activity)) _activity[key] = activity = new Activity();
+                    var idle = activity.Add(elapsed, cpuPercent * Environment.ProcessorCount, ioBps, g.Usage);
                     result.Add(new ProcessSample
                     {
                         Pid = pid, ParentPid = (int)*(long*)(p + 88), CreateTime = created, Name = name,
                         Description = d.Description, Path = d.Path, User = d.User,
                         SessionId = *(int*)(p + 100), IsApp = title is not null, WindowTitle = title ?? "",
                         Suspended = AllSuspended(p + 256, threads),
-                        Cpu = cpuPercent, Memory = (ulong)*(long*)(p + 8), IoBps = ioBps, Gpu = g.Usage, GpuMemory = g.Memory,
-                        Threads = threads, Handles = *(int*)(p + 96)
+                        Cpu = cpuPercent, Memory = (ulong)*(long*)(p + 8), Reserved = (ulong)*(long*)(p + 200), IoBps = ioBps, Gpu = g.Usage, GpuMemory = g.Memory,
+                        Threads = threads, Handles = *(int*)(p + 96), Idle = idle
                     });
                 }
                 var next = *(uint*)p;
@@ -96,7 +121,7 @@ public sealed class ProcessSampler
                 p += next;
             }
         }
-        foreach (var gone in _last.Keys.Where(k => !seen.Contains(k)).ToList()) { _last.Remove(gone); _details.Remove(gone); }
+        foreach (var gone in _last.Keys.Where(k => !seen.Contains(k)).ToList()) { _last.Remove(gone); _details.Remove(gone); _activity.Remove(gone); }
         return result;
     }
 
@@ -138,6 +163,22 @@ public sealed class ProcessSampler
             _descriptions[path] = description;
         }
         return new Details(path, string.IsNullOrWhiteSpace(description) ? name : description, user);
+    }
+
+    /// <summary>The command a process was started with, or nothing when Windows won't say.</summary>
+    public static unsafe string CommandLine(int pid)
+    {
+        var handle = OpenProcess(0x1000, false, pid);
+        if (handle == 0) return "";
+        try
+        {
+            NtQueryInformationProcess(handle, 60, null, 0, out var size); // 60 = command line, a UNICODE_STRING and its text
+            if (size is <= 16 or > 1 << 17) return "";
+            var buffer = new byte[size];
+            fixed (byte* p = buffer)
+                return NtQueryInformationProcess(handle, 60, p, size, out _) < 0 ? "" : new string(*(char**)(p + 8), 0, *(ushort*)p / 2);
+        }
+        finally { CloseHandle(handle); }
     }
 
     static readonly List<(string Device, string Letter)> Volumes = ReadVolumes();
@@ -240,6 +281,7 @@ public sealed class ProcessSampler
     [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int infoClass, byte[] buffer, int size, out int needed);
     [DllImport("ntdll.dll")] static extern unsafe int NtQuerySystemInformation(int infoClass, long* buffer, int size, out int needed);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint QueryDosDeviceW(string device, StringBuilder target, int size);
+    [DllImport("ntdll.dll")] static extern unsafe int NtQueryInformationProcess(IntPtr process, int infoClass, byte* buffer, int size, out int needed);
     [DllImport("ntdll.dll")] internal static extern int NtSuspendProcess(IntPtr handle);
     [DllImport("ntdll.dll")] internal static extern int NtResumeProcess(IntPtr handle);
     [DllImport("kernel32.dll", SetLastError = true)] internal static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
