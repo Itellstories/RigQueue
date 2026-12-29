@@ -415,8 +415,10 @@ public sealed partial class RigServer : IDisposable
             if (j.NotBefore is { } at) o["start_at"] = Time(at);
             if (j.Attempt > 1) o["attempt"] = j.Attempt;
             if (j.MaxMemoryGb is { } most) o["max_memory_gb"] = most;
-            var (cpu, peak) = j.IsActive ? _queue.LiveUsage(j.Id) : (j.CpuSeconds, j.PeakMemory);
-            if (peak > 0) (o["cpu_seconds"], o["peak_memory_gb"]) = (Math.Round(cpu, 1), Math.Round(peak / (double)(1 << 30), 2));
+            var (cpu, used, reserved) = j.IsActive ? _queue.LiveUsage(j.Id) : new JobUsage(j.CpuSeconds, j.PeakUsed, j.PeakReserved);
+            if (reserved > 0) o["cpu_seconds"] = Math.Round(cpu, 1);
+            if (used > 0) o["peak_memory_gb"] = Math.Round(used / (double)(1 << 30), 2);
+            if (reserved > 0) o["peak_reserved_gb"] = Math.Round(reserved / (double)(1 << 30), 2);
         }
         if (j.Started is { } started && j.State != JobState.Queued)
         {

@@ -10,6 +10,9 @@ if (args.Length > 0 && args[0] == "-T") return FakeSsh(args);
 // And for Codex and Claude Code: prints what it was given.
 if (args.Length > 0 && args[0] is "exec" or "-p") { Console.OutputEncoding = Encoding.UTF8; foreach (var a in args) Console.WriteLine($"<{a}>"); return 0; }
 
+// And for a program that reserves far more memory than it uses.
+if (args is ["reserve"]) { var all = GC.AllocateUninitializedArray<byte>(1500 << 20); all.AsSpan(0, 300 << 20).Fill(7); Thread.Sleep(4000); return all[1] - 7; }
+
 var root = Path.Combine(Path.GetTempPath(), "rigqueue-tests-" + Guid.NewGuid().ToString("N")[..8]);
 Directory.CreateDirectory(root);
 int passed = 0, failed = 0;
@@ -137,7 +140,7 @@ Test("cpu time and peak memory are recorded", () =>
     using var e = Engine();
     var j = J("$t=[Diagnostics.Stopwatch]::StartNew(); while($t.ElapsedMilliseconds -lt 700){}", x => x.Shell = ShellKind.PowerShell); e.Add([j]);
     var r = Finish(e, j);
-    Check(r.CpuSeconds > 0.5, $"cpu {r.CpuSeconds}"); Check(r.PeakMemory > 10_000_000, $"memory {r.PeakMemory}");
+    Check(r.CpuSeconds > 0.5, $"cpu {r.CpuSeconds}"); Check(r.PeakUsed > 10_000_000, $"memory {r.PeakUsed}"); Check(r.PeakReserved > 10_000_000, $"reserved {r.PeakReserved}");
 });
 
 // ------------------------------------------------------------ scheduling
@@ -361,17 +364,27 @@ Test("memory limit stops a job, and use is recorded", () =>
     using var e = Engine();
     Job J2(double gb) => J("$all = @(); 1..30 | % { $all += ,(New-Object byte[] 40MB); Start-Sleep -Milliseconds 100 }", j => { j.Shell = ShellKind.PowerShell; j.MaxMemoryGb = gb; });
     Job greedy = J2(0.5), fine = J2(3); e.Add([greedy, fine]);
-    var r = Finish(e, greedy, 40); Same(JobState.Failed, r.State, "state"); Check(r.Message == "Stopped because it used more than 0.5 GB of memory.", r.Message);
+    var r = Finish(e, greedy, 40); Same(JobState.Failed, r.State, "state"); Check(r.Message == "Stopped because it reserved more than 0.5 GB of memory.", r.Message);
     Same(JobState.Succeeded, Finish(e, fine, 40).State, "job within its limit");
-    var use = e.Usage(fine.Id); Check(use.Count >= 2 && use.Max(p => p.Memory) > 700e6 && use.Max(p => p.Memory) <= Get(e, fine).PeakMemory * 1.01, $"{use.Count} readings, {use.Select(p => p.Memory).DefaultIfEmpty().Max():0}");
+    var use = e.Usage(fine.Id); Check(use.Count >= 2 && use.Max(p => p.Reserved) > 700e6 && use.Max(p => p.Reserved) <= Get(e, fine).PeakReserved * 1.01, $"{use.Count} readings, {use.Select(p => p.Reserved).DefaultIfEmpty().Max():0}");
     e.Remove([fine.Id]); Same(0, e.Usage(fine.Id).Count, "readings after removing");
 });
 Test("usage readings: right numbers, limited size", () =>
 {
     var t = new UsageTrack(); var start = new DateTime(2026, 1, 1); var file = Path.Combine(root, "x.usage");
-    for (var i = 0; i < 20_000; i++) t.Add(start.AddSeconds(i), i * 0.5 * Environment.ProcessorCount, i == 7777 ? 9e9 : 1e9);
-    var p = t.Points(); Check(p.Count is > 250 and < 600, $"{p.Count} points"); Check(p.All(x => Math.Abs(x.Cpu - 50) < 0.5), "cpu"); Same(9e9, p.Max(x => x.Memory), "peak"); Check((p[^1].Time - p[0].Time).TotalSeconds > 19_000, "span");
-    t.Save(file); var back = UsageTrack.Load(file); Same(p.Count, back.Count, "saved"); Same(p[5].Time, back[5].Time, "time");
+    for (var i = 0; i < 20_000; i++) t.Add(start.AddSeconds(i), i * 0.5 * Environment.ProcessorCount, i == 7777 ? 9e9 : 1e9, i == 8888 ? 20e9 : 10e9);
+    var p = t.Points(); Check(p.Count is > 250 and < 600, $"{p.Count} points"); Check(p.All(x => Math.Abs(x.Cpu - 50) < 0.5), "cpu"); Same(9e9, p.Max(x => x.Memory), "peak"); Same(20e9, p.Max(x => x.Reserved), "reserved peak"); Check((p[^1].Time - p[0].Time).TotalSeconds > 19_000, "span");
+    t.Save(file); var back = UsageTrack.Load(file); Same(p.Count, back.Count, "saved"); Same(p[5].Time, back[5].Time, "time"); Same(p[5].Memory, back[5].Memory, "memory"); Same(p[5].Reserved, back[5].Reserved, "reserved");
+    File.WriteAllLines(file, ["2026-01-01T00:00:00.0000000,12.5,3000", "2026-01-01T00:00:01.0000000,13,4000"]); // before version 2.2.1
+    var old = UsageTrack.Load(file); Same(2, old.Count, "old readings"); Same(4000.0, old[1].Reserved, "old reserved"); Same(0.0, old[1].Memory, "old memory");
+});
+Test("memory a job reserves but doesn't touch isn't counted as used", () =>
+{
+    var dir = Path.Combine(root, "reserve"); using var e = Engine(dir);
+    var j = J($"\"{Environment.ProcessPath}\" reserve"); // reserves 1,500 MB and writes to 300 MB of it
+    e.Add([j]); var r = Finish(e, j, 40); Same(JobState.Succeeded, r.State, "state");
+    Check(r.PeakReserved > 1500e6, $"reserved {r.PeakReserved}"); Check(r.PeakUsed is > 300_000_000 and < 700_000_000, $"used {r.PeakUsed}");
+    var use = e.Usage(j.Id); Check(use.Max(p => p.Memory) > 300e6 && use.Max(p => p.Memory) <= r.PeakUsed, $"graph {use.Max(p => p.Memory)}");
 });
 Test("start times are worked out from earlier runs", () =>
 {

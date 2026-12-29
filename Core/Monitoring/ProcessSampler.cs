@@ -125,6 +125,31 @@ public sealed class ProcessSampler
         return result;
     }
 
+    static readonly object SumLock = new();
+    static byte[] _sumBuffer = new byte[1 << 20];
+
+    /// <summary>Physical memory these processes have to themselves right now, in bytes: the same number the process list shows.</summary>
+    public static unsafe ulong MemoryInUse(int[] pids)
+    {
+        if (pids.Length == 0) return 0;
+        var wanted = pids.ToHashSet();
+        ulong sum = 0;
+        lock (SumLock)
+        {
+            int status, needed;
+            while ((status = NtQuerySystemInformation(5, _sumBuffer, _sumBuffer.Length, out needed)) == unchecked((int)0xC0000004))
+                _sumBuffer = new byte[needed + (1 << 18)];
+            if (status < 0) return 0;
+            fixed (byte* start = _sumBuffer)
+                for (var p = start; ; p += *(uint*)p)
+                {
+                    if (wanted.Contains((int)*(long*)(p + 80))) sum += (ulong)*(long*)(p + 8);
+                    if (*(uint*)p == 0) break;
+                }
+        }
+        return sum;
+    }
+
     static unsafe bool AllSuspended(byte* thread, int count)
     {
         if (count == 0) return false;

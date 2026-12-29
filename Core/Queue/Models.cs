@@ -58,7 +58,10 @@ public sealed class Job
     public int? ExitCode { get; set; }
     public string Message { get; set; } = "";
     public double CpuSeconds { get; set; }
-    public ulong PeakMemory { get; set; }
+    /// <summary>The most physical memory it was seen using; 0 when it wasn't measured, as in jobs from before version 2.2.1.</summary>
+    public ulong PeakUsed { get; set; }
+    /// <summary>The most memory it had reserved, which can be far more than it used. Saved under its older name.</summary>
+    [JsonPropertyName("PeakMemory")] public ulong PeakReserved { get; set; }
 
     [JsonIgnore] public bool IsActive => State is JobState.Running or JobState.Paused;
     [JsonIgnore] public bool IsFinished => !IsActive && State != JobState.Queued;

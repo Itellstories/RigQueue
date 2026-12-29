@@ -100,7 +100,7 @@ public sealed class QueueEngine : IDisposable
         return map;
     }
 
-    public (double CpuSeconds, ulong PeakMemory) LiveUsage(Guid id) { lock (_lock) return _runs.TryGetValue(id, out var run) ? run.Usage() : default; }
+    public JobUsage LiveUsage(Guid id) { lock (_lock) return _runs.TryGetValue(id, out var run) ? run.Usage() : default; }
 
     /// <summary>How long this command took on this device the last time it succeeded.</summary>
     public TimeSpan? Estimate(Job job) { lock (_lock) return _state.Durations.TryGetValue(DurationKey(job), out var s) ? TimeSpan.FromSeconds(s) : null; }
@@ -232,7 +232,7 @@ public sealed class QueueEngine : IDisposable
         // If the series is still going, this is one extra run and not a second series.
         if (_state.Jobs.Any(j => j.Id != id && !j.IsFinished && j.Series is { } s && s == job.Series)) (job.Repeat, job.Series) = ("", null);
         (job.State, job.Attempt, job.Started, job.Finished, job.RetryAt, job.ExitCode, job.Message) = (JobState.Queued, 0, null, null, null, null, "");
-        (job.CpuSeconds, job.PeakMemory, job.NotBefore, job.OnHold, job.NeedsApproval) = (0, 0, null, false, needsApproval);
+        (job.CpuSeconds, job.PeakUsed, job.PeakReserved, job.NotBefore, job.OnHold, job.NeedsApproval) = (0, 0, 0, null, false, needsApproval);
         TryDelete(LogPath(id));
         TryDelete(UsagePath(id));
     });
@@ -390,7 +390,7 @@ public sealed class QueueEngine : IDisposable
         var next = job.Clone();
         (next.Id, next.State, next.Attempt, next.Created) = (Guid.NewGuid(), JobState.Queued, 0, DateTime.Now);
         (next.Started, next.Finished, next.RetryAt, next.ExitCode, next.Message, next.WaitingFor) = (null, null, null, null, "", "");
-        (next.CpuSeconds, next.PeakMemory, next.OnHold, next.AfterJobId) = (0, 0, false, null);
+        (next.CpuSeconds, next.PeakUsed, next.PeakReserved, next.OnHold, next.AfterJobId) = (0, 0, 0, false, null);
         next.NotBefore = rule.Next(job.Started ?? DateTime.Now, DateTime.Now);
         _state.Jobs.Add(next);
         var old = _state.Jobs.Where(j => j.IsFinished && j.Series == job.Series).OrderByDescending(j => j.Finished).Skip(keep).Select(j => j.Id).ToHashSet();
@@ -406,7 +406,7 @@ public sealed class QueueEngine : IDisposable
             changed = Schedule(out var save);
             if (save) Save();
             foreach (var (id, run) in _runs)
-                if (run.Now() is { } now && _usage.TryGetValue(id, out var track)) track.Add(DateTime.Now, now.CpuSeconds, now.Memory);
+                if (run.Now() is { } now && _usage.TryGetValue(id, out var track)) track.Add(DateTime.Now, now.CpuSeconds, now.Memory, now.Reserved);
         }
         if (changed) Announce();
     }
@@ -562,7 +562,7 @@ public sealed class QueueEngine : IDisposable
     {
         RunResult result;
         try { result = run.Execute(); }
-        catch (Exception e) { result = new RunResult(JobState.Failed, null, "RigQueue hit a problem running this: " + e.Message, 0, 0); }
+        catch (Exception e) { result = new RunResult(JobState.Failed, null, "RigQueue hit a problem running this: " + e.Message, default); }
 
         lock (_lock)
         {
@@ -571,7 +571,7 @@ public sealed class QueueEngine : IDisposable
             _stoppedBy.Remove(id, out var stopper);
             if (_closing || Find(id) is not { } job) return;
             (job.State, job.Finished, job.ExitCode, job.Message) = (result.State, DateTime.Now, result.ExitCode, result.Message);
-            (job.CpuSeconds, job.PeakMemory) = (result.CpuSeconds, result.PeakMemory);
+            (job.CpuSeconds, job.PeakUsed, job.PeakReserved) = result.Usage;
             if (stopper is not null && result.State == JobState.Cancelled) job.Message = result.Message.Replace("You stopped it.", $"{stopper} stopped it.");
             if (result.State == JobState.Succeeded) _state.Durations[DurationKey(job)] = (job.Finished!.Value - job.Started!.Value).TotalSeconds;
             if (result.State is JobState.Failed or JobState.TimedOut && job.Attempt <= job.Retries)

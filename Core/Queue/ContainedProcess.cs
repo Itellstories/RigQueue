@@ -128,7 +128,7 @@ public sealed unsafe class ContainedProcess : IDisposable
     }
 
     /// <summary>Totals for the whole tree, including children that have already ended.</summary>
-    public (double CpuSeconds, ulong PeakMemory) Usage()
+    public (double CpuSeconds, ulong PeakReserved) Usage()
     {
         lock (_lock)
         {
@@ -141,8 +141,8 @@ public sealed unsafe class ContainedProcess : IDisposable
         }
     }
 
-    /// <summary>Memory the whole tree has reserved right now, in bytes.</summary>
-    public ulong Memory()
+    /// <summary>Memory the whole tree has reserved right now, in bytes. Programs often reserve far more than they use.</summary>
+    public ulong Reserved()
     {
         lock (_lock)
         {
@@ -151,6 +151,9 @@ public sealed unsafe class ContainedProcess : IDisposable
             return QueryInformationJobObject(_job, 28, usage, 16, 0) ? usage[0] : 0;
         }
     }
+
+    /// <summary>Physical memory the whole tree uses right now, in bytes.</summary>
+    public ulong InUse() => ProcessSampler.MemoryInUse(Pids());
 
     public void Dispose()
     {

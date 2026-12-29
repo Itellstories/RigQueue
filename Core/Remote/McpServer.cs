@@ -43,7 +43,7 @@ public sealed class McpServer(string dataDir, string? name, TextReader input, Te
                     "max_gpu_percent": { "type": "number", "description": "Start only when this PC's GPU use is below this." },
                     "min_free_memory_gb": { "type": "number", "description": "Start only when at least this much memory is free." },
                     "time_limit_minutes": { "type": "number", "description": "Stop the job after this long." },
-                    "max_memory_gb": { "type": "number", "description": "Stop the job if it and everything it starts use more memory than this. Only for commands that run on this PC." },
+                    "max_memory_gb": { "type": "number", "description": "Stop the job if it and everything it starts reserve more memory than this. Programs often reserve far more than they use, so compare with peak_reserved_gb of an earlier run. Only for commands that run on this PC." },
                     "retries": { "type": "integer", "description": "How many more times to try if it fails." },
                     "uses": { "type": "array", "items": { "type": "string" }, "description": "Things the job needs to itself, such as \"gpu\", \"emulator\", \"port 8080\" or a folder it writes to. Jobs that share one never overlap; jobs with different ones may run side by side. Leave it out if you aren't sure what it needs: the job then doesn't run beside others." },
                     "group": { "type": "string", "description": "Group for this job, if it differs from the list's." },
@@ -64,7 +64,7 @@ public sealed class McpServer(string dataDir, string? name, TextReader input, Te
           },
           {
             "name": "get_job", "title": "Check a job",
-            "description": "Returns a job's status, exit code the CPU time and memory it used, and the end of its output. Can wait for the job to end.",
+            "description": "Returns a job's status, exit code, the CPU time and memory it used, and the end of its output. Can wait for the job to end. peak_memory_gb is the most physical memory it was seen using. peak_reserved_gb is the most it had reserved, which is often far more and doesn't tell how full the PC was.",
             "inputSchema": { "type": "object", "additionalProperties": false, "required": ["job"], "properties": {
               "job": { "type": "string", "description": "The job's id." },
               "output_lines": { "type": "integer", "description": "How many of the last lines of output to return, up to 2000. Default: 100." },

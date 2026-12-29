@@ -15,8 +15,8 @@ Made for one PC that several AI coding apps share. Claude Code, Codex and other 
 - Runs jobs side by side when they say what they use and use different things, such as `gpu` and `emulator`. Jobs that share something never overlap.
 - Sorts jobs into groups, usually one per project, that can be paused as a whole.
 - Repeats jobs every so many minutes, or at a set time on the days you choose.
-- Stops a job that uses more memory or time than you allow.
-- Shows live output, exit codes, a graph of CPU and memory for each job, and when waiting jobs should start, going by earlier runs.
+- Stops a job that reserves more memory or takes more time than you allow.
+- Shows live output, exit codes, a graph of CPU and memory for each job, the memory it really used next to what it reserved, and when waiting jobs should start, going by earlier runs.
 - Keeps going when you close the window, and tells you when a job fails or the queue is finished. Quitting from the icon by the clock stops running jobs; the rest of the queue is saved.
 - Keeps the PC awake while jobs run.
 

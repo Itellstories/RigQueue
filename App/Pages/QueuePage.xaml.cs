@@ -39,7 +39,7 @@ public sealed class JobRow(Guid id) : Vm
             JobState.Queued when job.Attempt > 0 && job.RetryAt is not null => $"Attempt {job.Attempt} failed. {job.WaitingFor}",
             JobState.Queued => Waiting(job, start) + (RepeatRule.Parse(job.Repeat) is { } rule ? $". Repeats {rule.Describe()}" : ""),
             JobState.Running or JobState.Paused => (job.Attempt > 1 ? $"Attempt {job.Attempt}. " : "") + (usual is { } u ? $"Usually takes {Format.Clock(u)}" : "Running for the first time"),
-            JobState.Succeeded => job.PeakMemory > 0 ? $"Used {job.CpuSeconds:0.0} s of CPU time, {Format.Bytes(job.PeakMemory)} memory at most" : "",
+            JobState.Succeeded => job.PeakReserved == 0 ? "" : (job.PeakUsed > 0 ? $"Used {Format.Bytes(job.PeakUsed)} memory at most ({Format.Bytes(job.PeakReserved)} reserved)" : $"Reserved {Format.Bytes(job.PeakReserved)} memory at most") + $", {job.CpuSeconds:0.0} s of CPU time",
             _ => job.Attempt > 1 ? $"{job.Message} Tried {job.Attempt} times." : job.Message
         };
         Time = job.Started is { } s && (job.IsActive || job.Finished is not null) && job.State != JobState.Queued ? Format.Clock((job.Finished ?? DateTime.Now) - s) : "";
@@ -279,11 +279,12 @@ public partial class QueuePage : UserControl, IPage
         var times = points.Select(p => p.Time).ToList();
         var span = times[^1] - times[0];
         CpuChart.Ends = MemoryChart.Ends = ($"{times[0]:T}", job!.IsActive ? "Now" : $"{times[^1]:T}");
-        double busiest = points.Max(p => p.Cpu), most = points.Max(p => p.Memory);
+        double busiest = points.Max(p => p.Cpu), most = points.Max(p => p.Memory), reserved = points.Max(p => p.Reserved);
+        var measured = most > 0; // older recordings only have the reserved memory
         CpuNote.Text = $"CPU, {Format.Percent(points.Average(p => p.Cpu))} on average, {Format.Percent(busiest)} at most";
-        MemoryNote.Text = $"Memory, {Format.Bytes(most)} at most";
+        MemoryNote.Text = measured ? $"Memory, {Format.Bytes(most)} at most ({Format.Bytes(reserved)} reserved)" : $"Reserved memory, {Format.Bytes(reserved)} at most";
         CpuChart.Show(times, span, [new ChartSeries("CPU", "Cpu", points.Select(p => p.Cpu).ToList())], new double[] { 5, 10, 25, 50, 100 }.First(m => busiest <= m), Format.Percent);
-        MemoryChart.Show(times, span, [new ChartSeries("Memory", "Memory", points.Select(p => p.Memory).ToList())], null, Format.Bytes);
+        MemoryChart.Show(times, span, [new ChartSeries(measured ? "Memory" : "Reserved memory", "Memory", points.Select(p => measured ? p.Memory : p.Reserved).ToList())], null, Format.Bytes);
     }
 
     static string Request(JobRow row)
@@ -301,7 +302,7 @@ public partial class QueuePage : UserControl, IPage
         if (j.MinFreeMemoryGb is { } memory) when.Add($"when {memory:0.#} GB memory is free");
         text.Append($"\nStarts: {(when.Count > 0 ? string.Join(", ", when) : "as soon as it's approved and it's next in line")}");
         if (RepeatRule.Parse(j.Repeat) is { } rule) text.Append($"\nRepeats: {rule.Describe()}, without asking again");
-        if (j.MaxMemoryGb is { } most) text.Append($"\nMemory limit: {most:0.##} GB");
+        if (j.MaxMemoryGb is { } most) text.Append($"\nMemory limit: {most:0.##} GB reserved");
         if (j.TimeoutMinutes is { } limit) text.Append($"\nTime limit: {limit:0.##} minutes");
         if (j.Retries > 0) text.Append($"\nIf it fails: tries again up to {j.Retries} times");
         return text.ToString();

@@ -69,7 +69,7 @@
         <TextBlock Text="Try again up to" Style="{StaticResource Unit}" Margin="0,0,6,0"/><TextBox x:Name="RetryBox" Width="60" AutomationProperties.Name="Try again up to, times"/><TextBlock Text="times" Style="{StaticResource Unit}"/>
       </StackPanel>
       <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
-        <TextBlock Text="Stop above" Style="{StaticResource Unit}" Margin="0,0,6,0"/><TextBox x:Name="MaxMemoryBox" Width="60" AutomationProperties.Name="Stop above, GB of memory"/><TextBlock Text="GB of memory" Style="{StaticResource Unit}"/>
+        <TextBlock Text="Stop above" Style="{StaticResource Unit}" Margin="0,0,6,0"/><TextBox x:Name="MaxMemoryBox" Width="60" AutomationProperties.Name="Stop above, GB of reserved memory"/><TextBlock Text="GB of reserved memory" Style="{StaticResource Unit}" ToolTip="Programs often reserve far more memory than they use. A finished job shows both."/>
       </StackPanel>
       </StackPanel>
     </Expander>
