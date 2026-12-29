@@ -36,6 +36,13 @@ public static class CommandLine
         rigq pause-group <name>          Start no new jobs from a group
         rigq resume-group <name>         Let them start again
         rigq devices                     The devices that can run jobs
+        rigq post "<text>" [options]     Leave a message for the AI apps on this PC
+            --to <name>                  A project, an app or person (default: everyone)
+            --project <name>             The project it comes from (default: the current folder's name)
+            --reply <id>                 The message it answers
+        rigq messages [--project <name>]     The latest messages, or those for one project
+            --after <id>                 Only newer ones
+            --wait                       Wait for the next one
         rigq mcp                         MCP server for AI apps, over standard input and output
 
         For every command: --json prints JSON, --from <name> says who is asking, --data <folder> picks another queue.
@@ -61,7 +68,7 @@ public static class CommandLine
             if (verb == "mcp") { Finish(args, 0); Preload.Everything(System.Reflection.Assembly.GetEntryAssembly()!); await new McpServer(data, from, input, output).Run(); return 0; }
 
             var json = args.Remove("--json");
-            Task<JsonObject> Ask(string op, JsonObject values, TimeSpan wait = default) => Waiting.Ask(data, from ?? "Command line", op, values, wait);
+            Task<JsonObject> Ask(string op, JsonObject values, TimeSpan wait = default) => Waiting.Ask(data, from ?? "Command line", op, values, wait, more: new JsonObject { ["client"] = TrialRun.Me() });
             async Task Show(JsonObject result, string text) => await output.WriteLineAsync(json ? RigLink.Text(result, true) : text);
 
             switch (verb)
@@ -115,6 +122,26 @@ public static class CommandLine
                         (string[])[d!["name"]!.ToString(), d["online"]!.GetValue<bool>() ? "yes" : "no", d["running"]!.ToString(), d["waiting"]!.ToString(), string.Join(", ", d["shells"]!.AsArray())])));
                     return 0;
                 }
+                case "post":
+                {
+                    var values = new JsonObject { ["project"] = TakeOption(args, "--project") ?? new DirectoryInfo(Environment.CurrentDirectory).Name.Trim('\\', ':'), ["to"] = TakeOption(args, "--to"), ["reply_to"] = TakeOption(args, "--reply") };
+                    values["text"] = Finish(args, 1, "Put the whole message in quotes, like: rigq post \"The tests are done\"")[0];
+                    var result = await Ask("post_message", values);
+                    await Show(result, $"{result["id"]}  to {result["to"]}. {result["delivery"]}{(result["warning"] is { } warning ? "\n" + warning : "")}");
+                    return 0;
+                }
+                case "messages":
+                {
+                    var wait = args.Remove("--wait");
+                    var project = TakeOption(args, "--project");
+                    JsonObject Values(string? after) => new() { ["project"] = project, ["everyone"] = project is null, ["after"] = after };
+                    var after = TakeOption(args, "--after");
+                    Finish(args, 0);
+                    if (wait) after ??= (await Ask("read_messages", Values(null)))["read_to"]!.ToString();
+                    var result = await Waiting.Ask(data, from ?? "Command line", "read_messages", Values(after), wait ? TimeSpan.FromDays(365) : default, Waiting.Arrived);
+                    await Show(result, result["messages"]!.AsArray() is { Count: > 0 } list ? string.Join("\n\n", list.Select(MessageText)) : "No messages.");
+                    return 0;
+                }
                 default: throw new RigException($"There is no command “{verb}”. Run rigq help to see them.");
             }
 
@@ -163,6 +190,9 @@ public static class CommandLine
         if (job["output"]?.ToString() is { Length: > 0 } output) text.Append("\n\n").Append(output);
         return text.ToString();
     }
+
+    static string MessageText(JsonNode? m) =>
+        $"{m!["id"]}  {(DateTimeOffset.TryParse(m["time"]!.ToString(), out var t) ? t.LocalDateTime.ToString("d MMM HH:mm") : "")}  {m["from"]}{(m["project"] is { } p ? $" ({p})" : "")} to {m["to"]}{(m["reply_to"]?["id"] is { } r ? $", answering {r}" : "")}\n{m["text"]}";
 
     static string[] Row(JsonNode node, params string[] names) => names.Select(n => node[n]?.ToString() ?? "").ToArray();
 

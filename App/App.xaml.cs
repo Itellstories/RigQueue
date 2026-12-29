@@ -13,6 +13,7 @@ public partial class App : Application
 {
     public static MonitorService Monitor { get; private set; } = null!;
     public static QueueEngine Queue { get; private set; } = null!;
+    public static MessageBoard Board { get; private set; } = null!;
     public static DeviceWatcher Watcher { get; private set; } = null!;
     public static Tools Tools { get; } = new();
     public static string DataDir { get; private set; } = "";
@@ -54,6 +55,7 @@ public partial class App : Application
         Theme.Start(Option("--theme"));
         Monitor = new MonitorService();
         Queue = new QueueEngine(DataDir, Tools, d => Watcher?.Status(d) ?? new DeviceStatus(d.Kind == DeviceKind.ThisPc, ""), LoadOf);
+        Board = new MessageBoard(DataDir, Queue, rule => WakeCommand.Build(rule, Path.Combine(Path.GetDirectoryName(Environment.ProcessPath)!, "rigq.exe"), DataDir));
         Watcher = new DeviceWatcher(Tools, Queue.Devices, Queue.SaveDevice, (id, os) => Queue.EditDevice(id, d => d.Os = os));
 
         var window = new MainWindow(Option("--page"));
@@ -61,7 +63,7 @@ public partial class App : Application
         window.Show();
         SessionEnding += (_, _) => window.Leaving(); // signing out must not be held up by a window that wants to stay
         ThreadPool.RegisterWaitForSingleObject(_show, (_, _) => Dispatcher.BeginInvoke(window.BringForward), null, -1, false);
-        _server = new RigServer(DataDir, Queue, Watcher.Status, LoadOf);
+        _server = new RigServer(DataDir, Queue, Board, Watcher.Status, LoadOf);
         if (Queue.StartupWarning is { } warning) Tell(warning);
     }
 

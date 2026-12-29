@@ -35,7 +35,8 @@ public static class RigLink
     public static string Key(string dataDir, string prefix = "RigQueue-") => prefix + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(dataDir).ToUpperInvariant())))[..16];
 
     /// <param name="from">The name of the program asking.</param>
-    public static async Task<JsonObject> Send(string dataDir, string from, string op, JsonObject? args = null)
+    /// <param name="more">Goes along with the request: "session" tells two chats of one app apart, "inbox" asks about unread messages, "client" is <see cref="TrialRun.Me"/>.</param>
+    public static async Task<JsonObject> Send(string dataDir, string from, string op, JsonObject? args = null, JsonObject? more = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         // CurrentUserOnly also makes sure that the other end is not somebody else's program using the same name.
@@ -44,6 +45,7 @@ public static class RigLink
         {
             await pipe.ConnectAsync(2000, timeout.Token);
             var request = new JsonObject { ["op"] = op, ["from"] = from, ["args"] = args?.DeepClone() ?? new JsonObject() };
+            foreach (var (name, value) in more ?? []) request[name] = value?.DeepClone();
             await WriteLine(pipe, request, timeout.Token);
             var answer = JsonNode.Parse(await ReadLine(pipe, timeout.Token) ?? throw new IOException()) as JsonObject ?? throw new IOException();
             if (answer["error"] is { } error) throw new RigException(error.GetValue<string>());

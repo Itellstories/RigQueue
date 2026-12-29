@@ -13,7 +13,18 @@ using RigQueue.Pages;
 
 namespace RigQueue;
 
-public sealed record NavItem(string Name, string Glyph, Func<UserControl> Create, Thickness Gap);
+public sealed class NavItem(string name, string glyph, Func<UserControl> create, Thickness gap) : Vm
+{
+    public string Name => name;
+    public string Glyph => glyph;
+    public Func<UserControl> Create => create;
+    public Thickness Gap => gap;
+    string _count = "";
+    /// <summary>How many new things are on the page; empty for none.</summary>
+    public string Count { get => _count; set { Set(ref _count, value); Set(ref _spoken, value.Length > 0 ? $"{name}, {value} new" : "", nameof(Spoken)); } }
+    string _spoken = "";
+    public string Spoken => _spoken.Length > 0 ? _spoken : name;
+}
 
 public partial class MainWindow : Window
 {
@@ -33,7 +44,7 @@ public partial class MainWindow : Window
         var gap = new Thickness(0, 1, 0, 1);
         NavItem[] items =
         [
-            new("Queue", "\uE8FD", () => new QueuePage(), gap), new("Devices", "\uE772", () => new DevicesPage(), gap), new("AI apps", "\uE99A", () => new AppsPage(), gap),
+            new("Queue", "\uE8FD", () => new QueuePage(), gap), new("Devices", "\uE772", () => new DevicesPage(), gap), new("Messages", "\uE8BD", () => new MessagesPage(), gap), new("AI apps", "\uE99A", () => new AppsPage(), gap),
             new("Performance", "\uE9D9", () => new PerformancePage(), new Thickness(0, 17, 0, 1)), new("Processes", "\uE71D", () => new ProcessesPage(), gap),
             new("Startup apps", "\uE7E8", () => new StartupPage(), gap), new("Users", "\uE77B", () => new UsersPage(), gap), new("Services", "\uE912", () => new ServicesPage(), gap),
             new("Settings", "\uE713", () => new SettingsPage(), new Thickness(0, 17, 0, 1))
@@ -48,6 +59,7 @@ public partial class MainWindow : Window
         Nav.SelectedItem = items.FirstOrDefault(i => i.Name.StartsWith(page ?? "Queue", StringComparison.OrdinalIgnoreCase)) ?? items[0];
         App.Monitor.Sampled += () => Dispatcher.BeginInvoke(RefreshStrip, DispatcherPriority.Background);
         App.Queue.Changed += () => Dispatcher.BeginInvoke(RefreshAll);
+        App.Board.Changed += () => Dispatcher.BeginInvoke(RefreshAll);
         App.Queue.JobFinished += job => Dispatcher.BeginInvoke(() => OnFinished(job));
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(500), DispatcherPriority.Background, (_, _) => RefreshAll(), Dispatcher);
         Activated += (_, _) => _failed = false;
@@ -156,6 +168,7 @@ public partial class MainWindow : Window
             Notify(job.Id, "A job needs your approval", $"{job.AddedBy} wants to run “{job.Name}”.", false);
         }
         _toApprove = toApprove;
+        Nav.Items.Cast<NavItem>().First(i => i.Name == "Messages").Count = App.Board.Unseen is > 0 and var unseen ? unseen.ToString() : "";
         Taskbar.ProgressState = _failed ? TaskbarItemProgressState.Error : running > 0 ? TaskbarItemProgressState.Indeterminate : TaskbarItemProgressState.None;
         Taskbar.ProgressValue = _failed ? 1 : 0;
         App.KeepAwake(running > 0);

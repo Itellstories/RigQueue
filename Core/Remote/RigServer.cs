@@ -20,13 +20,15 @@ public sealed partial class RigServer : IDisposable
 
     readonly string _name;
     readonly QueueEngine _queue;
+    readonly MessageBoard _board;
+    readonly TrialRun _trial = new();
     readonly Func<Device, DeviceStatus> _status;
     readonly Func<Device, Load?> _load;
     readonly CancellationTokenSource _stop = new();
 
-    public RigServer(string dataDir, QueueEngine queue, Func<Device, DeviceStatus> status, Func<Device, Load?> load)
+    public RigServer(string dataDir, QueueEngine queue, MessageBoard board, Func<Device, DeviceStatus> status, Func<Device, Load?> load)
     {
-        (_name, _queue, _status, _load) = (RigLink.Key(dataDir), queue, status, load);
+        (_name, _queue, _board, _status, _load) = (RigLink.Key(dataDir), queue, board, status, load);
         _ = Task.Run(Listen);
     }
 
@@ -86,21 +88,27 @@ public sealed partial class RigServer : IDisposable
             if (JsonNode.Parse(line) is not JsonObject request) throw new RigException("That isn't a request RigQueue understands.");
             if (!_queue.OutsideAccess) throw new RigException("The person using this PC has turned off access for AI apps and the command line. They can turn it on again on the AI apps page in RigQueue.");
             var from = OneLine((request["from"] as JsonValue)?.ToString() ?? "", 40);
-            if (from.Length == 0) from = "Unnamed program";
-            var args = new Args(request["args"] as JsonObject ?? []);
+            if (from.Length == 0 || from.Equals(MessageBoard.Person, StringComparison.OrdinalIgnoreCase)) from = "Unnamed program";
+            var session = OneLine((request["session"] as JsonValue)?.ToString() ?? "", 40);
+            var values = request["args"] as JsonObject ?? [];
+            var args = new Args(values);
             var op = (request["op"] as JsonValue)?.ToString();
+            JsonObject Once(Func<JsonObject> work) => _trial.Once($"{from} {op} {RigLink.Text(values)}", request["client"] as JsonObject, work);
             _queue.SawApp(from);
             var result = op switch
             {
-                "add_job" => AddJob(from, args),
+                "add_job" => Once(() => AddJob(from, args)),
                 "add_jobs" => AddJobs(from, args),
                 "list_jobs" => ListJobs(args),
                 "get_job" => GetJob(args),
-                "control_job" => ControlJob(from, args),
+                "control_job" => Once(() => ControlJob(from, args)),
                 "control_group" => ControlGroup(from, args),
                 "list_devices" => ListDevices(args),
+                "post_message" => Once(() => PostMessage(from, session, args)),
+                "read_messages" => ReadMessages(from, session, args),
                 _ => throw new RigException("This version of RigQueue doesn't know that request. Use the rigq.exe that came with it.")
             };
+            if (request["inbox"] is JsonArray inbox && Inbox(from, session, inbox) is { } note) result["new_messages"] = note;
             return new JsonObject { ["result"] = result };
         }
         catch (RigException e) { return new JsonObject { ["error"] = e.Message }; }
@@ -308,6 +316,79 @@ public sealed partial class RigServer : IDisposable
             devices.Add((JsonNode)item);
         }
         return new JsonObject { ["now"] = Time(DateTime.Now), ["devices"] = devices };
+    }
+
+    // ---- messages ----
+
+    JsonObject PostMessage(string from, string session, Args args)
+    {
+        var project = Project(args);
+        var to = OneLine(args.Text("to") ?? "", 40);
+        if (to.Equals("person", StringComparison.OrdinalIgnoreCase)) to = MessageBoard.Person;
+        if (to.Equals("everyone", StringComparison.OrdinalIgnoreCase)) to = "";
+        var text = string.Concat((args.Text("text") ?? "").ReplaceLineEndings("\n").Where(c => c is '\n' or '\t' || !char.IsControl(c) && !IsHidden(c))).Trim();
+        var reply = (int?)args.Number("reply_to", 1, int.MaxValue);
+        args.Done();
+        var known = to.Length == 0 || to == MessageBoard.Person || Names().Contains(to, StringComparer.OrdinalIgnoreCase);
+        var (m, wake) = _board.Post(new Message { From = from, Session = session, Project = project, To = to, ReplyTo = reply, Text = text });
+        var result = new JsonObject { ["id"] = m.Id, ["time"] = Time(m.Time), ["to"] = m.To.Length > 0 ? m.To : "everyone" };
+        result["delivery"] = wake ?? (m.To == MessageBoard.Person ? "The person sees it on the Messages page in RigQueue." : "They see it the next time they use RigQueue. That may take a while, and nobody is started for it.");
+        if (!known) result["warning"] = $"RigQueue doesn't know anyone called {to} yet. It knows: {string.Join(", ", Names().Take(30))}.";
+        return result;
+    }
+
+    /// <summary>Everyone a message can sensibly be for: apps, and projects that wrote before, have jobs or can be started.</summary>
+    List<string> Names() => [.. _queue.OutsideApps().Select(a => a.Name).Concat(_board.WakeRules().Select(r => r.Name)).Concat(_board.Messages().Select(m => m.Project)).Concat(_queue.Jobs().Select(j => j.Group))
+        .Where(n => n.Length > 0 && n != MessageBoard.WakeGroup).Distinct(StringComparer.OrdinalIgnoreCase)];
+
+    static string Project(Args args) =>
+        OneLine(args.Text("project") ?? "", 40) is { Length: > 0 } project ? project : throw new RigException("project is missing. Give the name of the project you are working on, so others know who is writing.");
+
+    /// <summary>With "after": what others wrote since then, oldest first. Without: the latest messages, read or not.</summary>
+    JsonObject ReadMessages(string from, string session, Args args)
+    {
+        const int most = 20, mostText = 30_000;
+        var everyone = args.Flag("everyone");
+        var project = everyone ? OneLine(args.Text("project") ?? "", 40) : Project(args);
+        var after = (int?)args.Number("after", 0, int.MaxValue);
+        args.Done();
+        var all = _board.Messages();
+        var newest = all.Count > 0 ? all[^1].Id : 0;
+        var found = after is { } last ? everyone ? all.Where(m => m.Id > last).ToList() : _board.New(project, from, session, last)
+            : all.Where(m => everyone || MessageBoard.IsFor(m, project, from) || m.Project.Equals(project, StringComparison.OrdinalIgnoreCase)).TakeLast(most).ToList();
+        var list = new JsonArray();
+        var length = 0;
+        foreach (var m in found)
+        {
+            if (list.Count == most || list.Count > 0 && length + m.Text.Length > mostText) break;
+            length += m.Text.Length;
+            var o = new JsonObject { ["id"] = m.Id, ["time"] = Time(m.Time), ["from"] = m.FromPerson ? MessageBoard.Person : m.From };
+            if (m.Project.Length > 0) o["project"] = m.Project;
+            o["to"] = m.To.Length > 0 ? m.To : "everyone";
+            if (MessageBoard.IsBy(m, session, project)) o["yours"] = true;
+            if (m.ReplyTo is { } id) o["reply_to"] = new JsonObject { ["id"] = id, ["text"] = all.Find(x => x.Id == id) is { } first ? OneLine(first.Text, 200) : "(deleted)" };
+            o["text"] = m.Text;
+            list.Add((JsonNode)o);
+        }
+        // When not all of them fit, the next read goes on after the last one that did.
+        var more = after is not null && list.Count < found.Count;
+        var result = new JsonObject { ["now"] = Time(DateTime.Now), ["messages"] = list, ["read_to"] = more ? found[list.Count - 1].Id : Math.Max(newest, after ?? 0) };
+        if (more) result["more"] = $"{found.Count - list.Count} more. Read again to see them.";
+        return result;
+    }
+
+    /// <summary>A line about messages an app hasn't read, which goes with the answer to whatever it asked. Null when there are none.</summary>
+    string? Inbox(string from, string session, JsonArray inbox)
+    {
+        var parts = new List<string>();
+        foreach (var item in inbox.OfType<JsonObject>().Take(20))
+        {
+            var project = OneLine(item["project"]?.ToString() ?? "", 40);
+            if (!int.TryParse(item["after"]?.ToString(), out var after)) continue;
+            var count = _board.New(project, from, session, after).Count;
+            if (count > 0) parts.Add($"{count} for {(project.Length > 0 ? project : from)}");
+        }
+        return parts.Count == 0 ? null : $"Unread messages: {string.Join(", ", parts)}. Read them with read_messages if that is your project.";
     }
 
     // ---- helpers ----

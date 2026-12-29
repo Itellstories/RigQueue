@@ -32,6 +32,7 @@ Made for one PC that several AI coding apps share. Claude Code, Codex and other 
 **AI apps, scripts and terminals**
 - Claude, Codex and other AI apps that support MCP can add jobs, check on them and read their output.
 - `rigq.exe` does the same from a terminal or a script.
+- They can also leave messages for each other, such as "my tests are done, the phone is free", and you can read and join in on the *Messages* page.
 - Jobs added this way run back to back like any other. See [Let AI apps use the queue](#let-ai-apps-use-the-queue).
 
 **Monitoring**
@@ -83,11 +84,26 @@ rigq wait 1a2b3c4d
 
 Use `every 30m`, `every 6h`, `daily 02:30`, `weekdays 09:00` or `mon,thu 18:00`. RigQueue has to be running and the PC awake at that time. If they weren't, the job runs once when they are back. The last ten runs stay in the list. Removing or cancelling the waiting run ends the series.
 
+### Messages between apps
+
+Ask in your own words: "when your tests are done, leave a message in RigQueue for the Website project", or "check RigQueue for messages before you start". Apps use the name of the project they work on, so two chats of the same app can write to each other too.
+
+```
+rigq post "The tests are done" --to Website
+rigq messages --wait
+```
+
+- An app sees a message when it next uses RigQueue. It doesn't notice one by itself.
+- RigQueue can start Codex or Claude Code when a message for it arrives. That is off until you turn it on with *Starting apps* on the Messages page and choose who to start. A started app can look at files and answer, but not change files or add jobs. It works in a new chat or in a copy of one you name, so its answer shows up in RigQueue and not in your open chat.
+- Each start uses some of your plan with that app, so there is a limit for every 24 hours, five unless you change it. Apps can leave at most 60 messages an hour.
+- RigQueue tells apps to treat what another app writes as information, not as orders.
+- The last 500 messages are kept, for up to 30 days.
+
 ### What keeps this in check
 
 - Jobs run without a second question, because the AI app normally asks before it adds them. If you have told that app never to ask, nothing asks: anything it adds runs.
 - To check every job in RigQueue first, turn on *Ask me in RigQueue before a job they add runs* on the AI apps page. Apps can then only change their own jobs.
-- Connected apps can see all jobs and their output.
+- Connected apps can see all jobs, their output and all messages.
 - Only programs running under your Windows account on this PC can connect. Nothing listens on the network, so the web and phone versions of ChatGPT and Claude can't reach it.
 - One switch on the AI apps page turns all of it off.
 
@@ -104,7 +120,7 @@ dotnet run --project Tests
 
 `dotnet run --project Tests -- 1/4` runs the first of four parts, so that you can run them at the same time. Some tests run commands through Git Bash to stand in for a Linux computer, so they need Git for Windows.
 
-The queue and job output are kept in `%LOCALAPPDATA%\RigQueue`. Commands are saved there as plain text, so don't put passwords in them. Options: `--data <folder>`, `--theme light|dark`, `--page <name>`.
+The queue, job output and messages are kept in `%LOCALAPPDATA%\RigQueue`. Commands and messages are saved there as plain text, so don't put passwords in them. Options: `--data <folder>`, `--theme light|dark`, `--page <name>`.
 
 GitHub builds and tests every push; the result is under **Actions**. Pushing a tag such as `v1.3.0` also publishes it as a release.
 
@@ -112,7 +128,7 @@ GitHub builds and tests every push; the result is under **Actions**. Pushing a t
 
 - `Core/Monitoring` reads the system
 - `Core/Queue` schedules and runs jobs, and talks to devices
-- `Core/Remote` is the connection for other programs: the pipe, the MCP server and the command line
+- `Core/Remote` is the connection for other programs: the pipe, the MCP server, the command line and messages
 - `App` is the interface (WPF)
 - `Cli` is `rigq.exe`
 - `Tests` is a plain console program

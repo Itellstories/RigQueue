@@ -7,6 +7,8 @@ using RigQueue.Core.Remote;
 
 // Doubles as a stand-in for ssh.exe: runs the "remote" command through a real shell on this PC, the way sshd would.
 if (args.Length > 0 && args[0] == "-T") return FakeSsh(args);
+// And for Codex and Claude Code: prints what it was given.
+if (args.Length > 0 && args[0] is "exec" or "-p") { Console.OutputEncoding = Encoding.UTF8; foreach (var a in args) Console.WriteLine($"<{a}>"); return 0; }
 
 var root = Path.Combine(Path.GetTempPath(), "rigqueue-tests-" + Guid.NewGuid().ToString("N")[..8]);
 Directory.CreateDirectory(root);
@@ -393,7 +395,7 @@ Test("a long queue is planned quickly", () =>
 {
     var dir = Path.Combine(root, "served" + ++dirs);
     var e = Engine(dir);
-    return (e, new RigServer(dir, e, d => new DeviceStatus(online.GetValueOrDefault(d.Id, true), online.GetValueOrDefault(d.Id, true) ? "" : "offline"), _ => load), dir);
+    return (e, new RigServer(dir, e, new MessageBoard(dir, e, _ => "exit 0"), d => new DeviceStatus(online.GetValueOrDefault(d.Id, true), online.GetValueOrDefault(d.Id, true) ? "" : "offline"), _ => load), dir);
 }
 JsonObject Ask(string dir, string from, string op, JsonObject? a = null) => RigLink.Send(dir, from, op, a).GetAwaiter().GetResult();
 string Refused(string dir, string from, string op, JsonObject? a = null) { try { Ask(dir, from, op, a); } catch (RigException x) { return x.Message; } throw new Exception($"{op} was accepted: {a}"); }
@@ -437,7 +439,7 @@ Test("approval survives a restart, and declining tells the program", () =>
     var (e, server, dir) = Served(); e.ApproveFirst = true;
     var id = Ask(dir, "Codex", "add_job", new() { ["command"] = "echo x" })["id"]!.ToString();
     server.Dispose(); e.Dispose();
-    using var again = Engine(dir); using var server2 = new RigServer(dir, again, _ => new DeviceStatus(true, ""), _ => load);
+    using var again = Engine(dir); using var server2 = new RigServer(dir, again, new MessageBoard(dir, again, _ => "exit 0"), _ => new DeviceStatus(true, ""), _ => load);
     Thread.Sleep(900); Check(again.Jobs().Single() is { State: JobState.Queued, NeedsApproval: true }, "it lost its approval flag");
     again.Decline([again.Jobs().Single().Id]);
     var job = Ask(dir, "Codex", "get_job", new() { ["job"] = id });
@@ -516,6 +518,16 @@ Test("command line: add, list, wait, exit code", () =>
     Check(Rigq(dir, "add", "npm", "test").Err.Contains("in quotes"), "unquoted command"); Check(Rigq(dir, "add", "x", "--nmae", "y").Err.Contains("--nmae"), "misspelled option"); Same(0, Rigq(dir, "devices").Code, "devices");
     Same(1, e.Jobs().Count, "jobs");
 });
+Test("a program that antivirus runs twice does its work once", () =>
+{
+    var (e, server, dir) = Served(); using var _ = e; using var __ = server; e.SetQueuePaused(true);
+    using var gone = Process.Start(new ProcessStartInfo("cmd", "/c exit") { CreateNoWindow = true })!; gone.WaitForExit(); var alive = Environment.ProcessId;
+    string Add(int pid, int parent, long started, string command = "echo x") => RigLink.Send(dir, "x", "add_job", new() { ["command"] = command }, new() { ["client"] = new JsonObject { ["pid"] = pid, ["parent"] = parent, ["started"] = started } }).GetAwaiter().GetResult()["id"]!.ToString();
+    var copy = Add(gone.Id, 7, 200); Same(copy, Add(alive, 7, 100), "the original gets the copy's answer"); Same(1, e.Jobs().Count, "one job");
+    Add(alive, 7, 100); Same(2, e.Jobs().Count, "only once"); Add(alive, 7, 300); Same(3, e.Jobs().Count, "a later run counts");
+    Add(gone.Id, 8, 200); Add(alive, 9, 100); Add(alive, 8, 100, "echo y"); Same(6, e.Jobs().Count, "another parent, another command"); Add(alive, 10, 200); Add(alive, 10, 100); Same(8, e.Jobs().Count, "two at the same time");
+    var me = TrialRun.Me(); using var self = Process.GetCurrentProcess(); Same(self.Id, me["pid"]!.GetValue<int>(), "pid"); Check(me["parent"]!.GetValue<int>() > 0, "parent");
+});
 Test("a Task Deck queue moves over once Task Deck is closed", () =>
 {
     string old = Path.Combine(root, "TaskDeck"), now = Path.Combine(root, "RigQueue");
@@ -550,7 +562,7 @@ Test("MCP: a whole conversation", () =>
     Same("2025-06-18", hello["protocolVersion"]!.ToString(), "version");
     Send("""{"jsonrpc":"2.0","method":"notifications/initialized"}"""); // must not be answered
     e.SetQueuePaused(true);
-    var tools = Call("tools/list", "{}")["result"]!["tools"]!.AsArray(); Same("add_jobs list_jobs get_job control_job control_group list_devices", string.Join(' ', tools.Select(t => t!["name"])), "tools");
+    var tools = Call("tools/list", "{}")["result"]!["tools"]!.AsArray(); Same("add_jobs list_jobs get_job control_job control_group list_devices post_message read_messages", string.Join(' ', tools.Select(t => t!["name"])), "tools");
     var added = Call("tools/call", """{"name":"add_jobs","arguments":{"jobs":[{"command":"echo one\necho two","retries":1}]}}""")["result"]!;
     Same(false, added["isError"]!.GetValue<bool>(), added.ToString()); var id = JsonNode.Parse(added["content"]![0]!["text"]!.ToString())!["jobs"]![0]!["id"]!.ToString();
     Same("Claude Code", e.Jobs().Single().AddedBy, "name"); Same(1, e.Jobs().Single().Retries, "retries");
@@ -560,6 +572,114 @@ Test("MCP: a whole conversation", () =>
     Check(Call("tools/call", """{"name":"nope"}""")["result"]!["isError"]!.GetValue<bool>(), "unknown tool"); Same(-32601, Call("nope", "{}")["error"]!["code"]!.GetValue<int>(), "unknown method");
     Send("{ nope"); Same(-32700, Next()["error"]!["code"]!.GetValue<int>(), "bad JSON");
     toServer.Dispose(); Check(run.Wait(5000), "it should stop when the AI app closes");
+});
+
+// ------------------------------------------------------------ messages between apps
+
+(QueueEngine, MessageBoard, RigServer, string) Talking(Func<WakeRule, string>? command = null)
+{
+    var dir = Path.Combine(root, "talking" + ++dirs);
+    var e = Engine(dir); var board = new MessageBoard(dir, e, command ?? (_ => "exit 0"));
+    return (e, board, new RigServer(dir, e, board, _ => new DeviceStatus(true, ""), _ => load), dir);
+}
+// One connection of an AI app, which is what an open chat has.
+Func<string, string, JsonObject> Chat(string dir, string app)
+{
+    var toServer = new System.IO.Pipes.AnonymousPipeServerStream(); var fromServer = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.In);
+    _ = new McpServer(dir, app, new StreamReader(new System.IO.Pipes.AnonymousPipeClientStream(System.IO.Pipes.PipeDirection.In, toServer.ClientSafePipeHandle)), new StreamWriter(new System.IO.Pipes.AnonymousPipeClientStream(System.IO.Pipes.PipeDirection.Out, fromServer.ClientSafePipeHandle))).Run();
+    var read = new StreamReader(fromServer);
+    return (tool, a) =>
+    {
+        toServer.Write(Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"{{tool}}","arguments":{{a}} } }""" + "\n")); toServer.Flush();
+        var line = read.ReadLineAsync(); Check(line.Wait(15000), "no answer"); var r = JsonNode.Parse(line.Result!)!["result"]!; var text = r["content"]![0]!["text"]!.ToString();
+        return r["isError"]!.GetValue<bool>() ? new() { ["error"] = text } : JsonNode.Parse(text)!.AsObject();
+    };
+}
+string Texts(JsonObject r) => r["messages"] is JsonArray list ? string.Join('|', list.Select(m => m!["text"])) : r.ToString();
+
+Test("messages: two apps talk, each sees what is new to it once", () =>
+{
+    var (e, board, server, dir) = Talking(); using var _ = e; using var __ = server;
+    var claude = Chat(dir, "Claude Code"); var codex = Chat(dir, "Codex");
+    var sent = claude("post_message", """{"project":"Suite","to":"garden","text":"The PC is yours"}"""); Same(1, sent["id"]!.GetValue<int>(), sent.ToString()); Check(sent["warning"]!.ToString().Contains("doesn't know anyone called garden"), sent.ToString());
+    claude("post_message", """{"project":"Suite","text":"To all"}"""); claude("post_message", """{"project":"Suite","to":"Other","text":"Not for you"}""");
+    codex("add_jobs", """{"group":"Garden","jobs":[{"command":"echo x"}]}""");
+    Check(codex("list_jobs", "{}")["new_messages"]!.ToString().Contains("2 for Garden"), "told about unread ones");
+    var got = codex("read_messages", """{"project":"Garden"}"""); Same("The PC is yours|To all", Texts(got), "first read"); Same("Claude Code Suite", $"{got["messages"]![0]!["from"]} {got["messages"]![0]!["project"]}", "sender"); Check(got["read_to"] is null, "inner detail shown");
+    Same("", Texts(codex("read_messages", """{"project":"garden"}""")), "second read"); Check(codex("list_jobs", "{}")["new_messages"] is null, "nothing unread any more");
+    Same("Suite", codex("post_message", """{"project":"Garden","reply_to":1,"text":"Thanks"}""")["to"]!.ToString(), "an answer goes back to the project");
+    var back = claude("read_messages", """{"project":"Suite"}"""); Same("Thanks", Texts(back), "answer, without its own messages"); Same("The PC is yours", back["messages"]![0]!["reply_to"]!["text"]!.ToString(), "what it answers");
+    var history = claude("read_messages", """{"project":"Suite","include_read":true}"""); Same("The PC is yours|To all|Not for you|Thanks", Texts(history), "history"); Same(true, history["messages"]![0]!["yours"]!.GetValue<bool>(), "yours");
+    // Another chat of the same app is somebody else.
+    Same("To all", Texts(Chat(dir, "Claude Code")("read_messages", """{"project":"Site"}""")), "a second chat");
+});
+Test("messages: waiting ends when an answer arrives, not at one's own", () =>
+{
+    var (e, board, server, dir) = Talking(); using var _ = e; using var __ = server; var claude = Chat(dir, "Claude Code"); var codex = Chat(dir, "Codex");
+    var clock = Stopwatch.StartNew(); Same("", Texts(claude("read_messages", """{"project":"A","wait_seconds":1}""")), "nothing"); Check(clock.Elapsed.TotalSeconds is > 0.9 and < 4, $"waited {clock.Elapsed}");
+    var waiting = Task.Run(() => claude("read_messages", """{"project":"A","wait_seconds":12}""")); Thread.Sleep(600);
+    codex("post_message", """{"project":"B","to":"C","text":"for C"}"""); Thread.Sleep(900); Check(!waiting.IsCompleted, "a message for someone else ended the wait");
+    codex("post_message", """{"project":"B","to":"A","text":"for A"}"""); Check(waiting.Wait(4000), "still waiting"); Same("for A", Texts(waiting.Result), "message");
+});
+Test("messages: long lists come in parts, none is lost", () =>
+{
+    var (e, board, server, dir) = Talking(); using var _ = e; using var __ = server; var codex = Chat(dir, "Codex");
+    for (var i = 1; i <= 45; i++) board.Post(new Message { FromPerson = true, Text = i.ToString() });
+    var all = new List<string>(); for (var i = 0; i < 4; i++) all.AddRange(codex("read_messages", """{"project":"A"}""")["messages"]!.AsArray().Select(m => m!["text"]!.ToString()));
+    Same(string.Join(' ', Enumerable.Range(1, 45)), string.Join(' ', all), "all of them in order");
+    for (var i = 0; i < 10; i++) board.Post(new Message { FromPerson = true, Text = new string('x', 4000) });
+    var big = codex("read_messages", """{"project":"A"}"""); Same(7, big["messages"]!.AsArray().Count, "big ones at once"); Check(big["more"]!.ToString().StartsWith("3 more"), "more"); Same(3, codex("read_messages", """{"project":"A"}""")["messages"]!.AsArray().Count, "the rest");
+});
+Test("messages: limits, refusals, and nobody can pass for the person", () =>
+{
+    var (e, board, server, dir) = Talking(); using var _ = e; using var __ = server;
+    void No(string expect, JsonObject a, string op = "post_message") { var why = Refused(dir, "x", op, a); Check(why.Contains(expect), $"{a} gave: {why}"); }
+    No("project is missing", new() { ["text"] = "x" }); No("text is missing", new() { ["project"] = "A", ["text"] = " \u202E " }); No("at most 4000", new() { ["project"] = "A", ["text"] = new string('x', 4001) });
+    No("no message 9", new() { ["project"] = "A", ["text"] = "x", ["reply_to"] = 9 }); No("no setting called", new() { ["project"] = "A", ["text"] = "x", ["form_person"] = true }); No("project is missing", [], "read_messages");
+    Ask(dir, "The Person Using This PC", "post_message", new() { ["project"] = "A", ["text"] = "a\u202Eb\u0007c" }); var m = board.Messages().Single(); Same("Unnamed program", m.From, "name"); Same("abc", m.Text, "hidden characters"); Check(!m.FromPerson, "person");
+    board.Post(new Message { FromPerson = true, Text = "hello" }); Same(MessageBoard.Person, Ask(dir, "x", "post_message", new() { ["project"] = "A", ["reply_to"] = 2, ["text"] = "hi" })["to"]!.ToString(), "answer to the person");
+    Same(2, board.Unseen, "not seen by the person yet"); board.MarkSeen(); Same(0, board.Unseen, "seen");
+    for (var i = 0; i < 58; i++) Ask(dir, "x", "post_message", new() { ["project"] = "A", ["text"] = "x" });
+    No("at most 60 messages an hour", new() { ["project"] = "A", ["text"] = "x" }); board.Post(new Message { FromPerson = true, Text = "the person still can" });
+    e.OutsideAccess = false; No("turned off", new() { ["project"] = "A" }, "read_messages");
+    var again = new MessageBoard(dir, e, _ => ""); Same(62, again.Messages().Count, "kept"); again.Clear(); again.Post(new Message { FromPerson = true, Text = "x" }); Same(63, new MessageBoard(dir, e, _ => "").Messages().Single().Id, "ids are never used twice");
+    File.WriteAllText(Path.Combine(dir, "messages.json"), "{ nope"); Same(0, new MessageBoard(dir, e, _ => "").Messages().Count, "unreadable file"); Check(Directory.GetFiles(dir, "messages.json.unreadable-*").Length == 1, "it is kept");
+});
+Test("messages: starting an app only when set up, and only so often", () =>
+{
+    var broken = false; var (e, board, server, dir) = Talking(r => broken ? throw new RigException("Not found.") : $"echo {r.Name}"); using var _ = e; using var __ = server; e.SetQueuePaused(true);
+    string Say(string to, string project = "Suite", string from = "Claude Code") => Ask(dir, from, "post_message", new() { ["project"] = project, ["to"] = to, ["text"] = "x" })["delivery"]!.ToString();
+    void Emptied() => e.Remove(e.Jobs().Select(j => j.Id));
+    board.SaveRule(new WakeRule { Name = "Garden", App = WakeApp.Codex, Folder = root }); Check(!board.WakeOn, "it must be off at first");
+    Check(Say("Garden").Contains("nobody is started"), "off"); Same(0, e.Jobs().Count, "off: jobs");
+    board.WakeOn = true; board.WakesPerDay = 3;
+    Say("Other"); Say(""); Say("garden", "Garden"); Check(e.Jobs().Count == 0, "only for that name, and not by itself");
+    Same("Codex is in the queue to read it.", Say("garden"), "started"); var job = e.Jobs().Single(); Same("echo Garden", job.Command, "command"); Same("Claude Code", job.AddedBy, "added by"); Same(15.0, job.TimeoutMinutes, "time limit");
+    Check(Say("Garden").Contains("already in the queue"), "second message"); Same(1, e.Jobs().Count, "one start reads both");
+    Emptied(); Say("Garden"); Emptied(); e.ApproveFirst = true; Say("Garden"); Check(e.Jobs().Single().NeedsApproval, "approval"); Emptied();
+    Check(Say("Garden").Contains("the limit the person set"), "limit"); Same(0, e.Jobs().Count, "limit: jobs"); Same(3, new MessageBoard(dir, e, _ => "").WakesToday, "counted after a restart");
+    board.WakesPerDay = 9; broken = true; Check(Say("Garden").Contains("couldn't be started. Not found."), "problem"); Same(3, board.WakesToday, "a failed start doesn't count");
+    board.RemoveRule("garden"); Check(Say("Garden").Contains("nobody is started"), "removed");
+});
+Test("messages: the command that starts an app", () =>
+{
+    var rigq = Path.Combine(root, "it's here", "rigq.exe"); Directory.CreateDirectory(Path.GetDirectoryName(rigq)!); File.WriteAllText(rigq, ""); var dir = Path.Combine(root, "o'data"); Directory.CreateDirectory(dir);
+    // Run each for real, with a stand-in that prints what it was given.
+    string Try(WakeRule rule) { using var e = Engine(); var j = J(WakeCommand.Build(rule, rigq, dir, _ => Environment.ProcessPath), j => j.Shell = ShellKind.PowerShell); e.Add([j]); Same(JobState.Succeeded, Finish(e, j).State, Log(e, j)); return Log(e, j).ReplaceLineEndings("\n"); }
+    var codex = Try(new WakeRule { Name = "Bob's $x; site", App = WakeApp.Codex, Chat = "My \u2019chat", Folder = root });
+    Check(codex.StartsWith("<exec>\n<fork>\n") && codex.Contains("\n<My \u2019chat>\n<RigQueue started you") && codex.Contains("message for Bob's $x; site.") && codex.Contains("sandbox_mode='''read-only'''") && codex.Contains($"command='''{rigq}'''") && !codex.Contains("add_jobs"), codex);
+    var claude = Try(new WakeRule { Name = "A", App = WakeApp.ClaudeCode, Folder = root }); Check(claude.StartsWith("<-p>\n<RigQueue started you") && claude.Contains("<Read,Grep,Glob>") && !claude.Contains("--resume") && !claude.Contains("add_jobs"), claude);
+    Same(rigq, JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "claude-messages.json")))!["mcpServers"]!["rigqueue"]!["command"]!.ToString(), "settings file");
+    foreach (var bad in new[] { new WakeRule { Folder = root }, new WakeRule { Name = "A", Folder = "src" }, new WakeRule { Name = "A", Folder = root, Chat = "--yolo" }, new WakeRule { Name = "a\"b", Folder = root } }) Check(WakeCommand.Problem(bad) is not null, $"accepted: {bad.Name} {bad.Chat} {bad.Folder}");
+});
+Test("messages: command line", () =>
+{
+    var (e, board, server, dir) = Talking(); using var _ = e; using var __ = server;
+    var post = Rigq(dir, "post", "Tests are done", "--to", "Garden", "--project", "Suite"); Same(0, post.Code, post.Err); Check(post.Out.StartsWith("1  to Garden"), post.Out);
+    Rigq(dir, "post", "Fine", "--reply", "1", "--project", "Garden"); Same("Suite", board.Messages()[1].To, "answer");
+    var list = Rigq(dir, "messages").Out; Check(list.Contains("Command line (Suite) to Garden\nTests are done") && list.Contains("answering 1\nFine"), list);
+    Check(!Rigq(dir, "messages", "--after", "1").Out.Contains("Tests are done"), "after"); Check(Rigq(dir, "messages", "--project", "Nobody").Out.StartsWith("No messages"), "project"); Check(Rigq(dir, "post", "two", "words").Err.Contains("in quotes"), "quotes");
+    var waiting = Task.Run(() => Rigq(dir, "messages", "--wait")); Thread.Sleep(700); Check(!waiting.IsCompleted, "old messages ended the wait"); board.Post(new Message { FromPerson = true, Text = "new" }); Check(waiting.Wait(5000) && waiting.Result.Out.Contains("new"), "wait");
 });
 
 // ------------------------------------------------------------ monitoring, compared with what Windows reports elsewhere
